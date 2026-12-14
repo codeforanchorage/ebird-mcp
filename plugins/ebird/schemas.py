@@ -448,9 +448,11 @@ TAXONOMY_SCHEMA = _envelope(
     rows={
         "type": "array",
         "description": (
-            "Taxonomy entries matching the requested category. May be a "
-            "truncated prefix of the full set — check summary.truncated and "
-            "summary.total_count rather than assuming completeness."
+            "Taxonomy entries matching the requested category — and, when "
+            "a `query` was given, that search, best match first (otherwise "
+            "taxonomic order). May be a truncated prefix of the full set — "
+            "check summary.truncated and summary.total_count rather than "
+            "assuming completeness."
         ),
         "items": _TAXONOMY_ROW,
     },

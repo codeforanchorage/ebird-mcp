@@ -255,7 +255,9 @@ class NullArgumentTests(unittest.IsolatedAsyncioTestCase):
             "get_taxonomy", {"cat": None, "locale": None}
         )
         self.assertTrue(result.success, result.error_message)
-        self.assertEqual(seen, {"locale": "en", "cat": "species"})
+        self.assertEqual(
+            seen, {"locale": "en", "cat": "species", "query": None}
+        )
 
 
 class MalformedArgumentTests(unittest.TestCase):

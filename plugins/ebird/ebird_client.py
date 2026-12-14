@@ -9,8 +9,11 @@ or misreport what was asked.
 """
 
 import datetime as _dt
+import difflib
 import json
 import logging
+import re
+import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -93,6 +96,154 @@ def _load_bundled_taxonomy() -> Optional[List[Dict[str, Any]]]:
     except Exception as e:
         logger.warning("Failed to load bundled taxonomy: %s", e)
         return None
+
+
+# ---- Taxonomy search --------------------------------------------------------
+#
+# get_taxonomy returns the taxonomy in taxonomic order, and no client reads
+# 11,000 rows to find one bird: American Robin is species row ~9,000, far
+# past both the 20 entries the text shows and the 5,000 structuredContent
+# keeps. `query` is how a caller actually resolves a name to a speciesCode.
+# It runs in-process over the entries (the bundle, or a live response for a
+# non-English locale), so it costs no eBird quota beyond the fetch itself.
+
+_NON_WORD_RE = re.compile(r"[^\w]+", re.UNICODE)
+
+# One normalized record per entry:
+# (name, sci, banding codes, other name codes, speciesCode).
+_SearchKey = Tuple[str, str, frozenset, frozenset, str]
+
+_bundle_index: Optional[List[_SearchKey]] = None
+
+
+def _normalize(text: Any) -> str:
+    """Fold case, accents and punctuation so 'ruppells vulture' finds
+    "Rüppell's Vulture" and 'black capped' finds 'Black-capped'."""
+    if not isinstance(text, str):
+        return ""
+    decomposed = unicodedata.normalize("NFKD", text)
+    stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
+    stripped = stripped.replace("'", "").replace("\u2019", "")
+    return " ".join(_NON_WORD_RE.sub(" ", stripped.casefold()).split())
+
+
+def _search_key(entry: Dict[str, Any]) -> _SearchKey:
+    def codes(*fields: str) -> frozenset:
+        return frozenset(
+            code.casefold()
+            for field in fields
+            for code in entry.get(field) or ()
+            if isinstance(code, str)
+        )
+
+    species_code = entry.get("speciesCode")
+    return (
+        _normalize(entry.get("comName")),
+        _normalize(entry.get("sciName")),
+        codes("bandingCodes"),
+        codes("comNameCodes", "sciNameCodes"),
+        species_code.casefold() if isinstance(species_code, str) else "",
+    )
+
+
+def _match_rank(
+    key: _SearchKey, query: str, tokens: List[str], raw: str
+) -> Optional[int]:
+    """Lower is better; None is no match. Every token must match."""
+    name, sci, banding, other_codes, species_code = key
+    if raw == species_code:
+        return 0
+    if query == name:
+        return 1
+    if query == sci or raw in banding:
+        return 2
+    # eBird's comNameCodes / sciNameCodes are looser search aliases: AMRO
+    # is the banding code for American Robin but also an alias elsewhere.
+    if raw in other_codes:
+        return 3
+    if name.startswith(query):
+        return 4
+    words = name.split()
+    if all(any(w.startswith(t) for w in words) for t in tokens):
+        return 5
+    if all(t in name for t in tokens):
+        return 6
+    haystack = f"{name} {sci}"
+    if all(t in haystack for t in tokens):
+        return 7
+    return None
+
+
+def search_taxonomy(
+    entries: List[Dict[str, Any]],
+    query: str,
+    index: Optional[List[_SearchKey]] = None,
+) -> List[Dict[str, Any]]:
+    """Entries matching `query`, best match first.
+
+    Matches the common name, scientific name, speciesCode and the 4-letter
+    banding / name codes. Ties keep full species ahead of subspecies,
+    hybrids and the like, then taxonomic order.
+    """
+    normalized = _normalize(query)
+    tokens = normalized.split()
+    if not tokens:
+        return []
+    raw = query.strip().casefold()
+    if index is None:
+        index = [_search_key(e) for e in entries]
+
+    ranked = []
+    for position, (entry, key) in enumerate(zip(entries, index)):
+        rank = _match_rank(key, normalized, tokens, raw)
+        if rank is None:
+            continue
+        not_species = 0 if entry.get("category") == "species" else 1
+        ranked.append((rank, not_species, position, entry))
+    ranked.sort(key=lambda r: r[:3])
+    return [r[3] for r in ranked]
+
+
+def suggest_taxon_names(query: str, limit: int = 5) -> List[str]:
+    """Closest English common names for a query that matched nothing —
+    typo recovery ('cardnial', 'amercan robin'). Bundle only; an empty list
+    if it is absent. Only reached on the zero-match path, so the ~40 ms it
+    costs is never paid by a query that worked."""
+    bundle = _load_bundled_taxonomy()
+    normalized = _normalize(query)
+    if bundle is None or not normalized:
+        return []
+    species = [e for e in bundle if e.get("category") == "species"]
+    by_norm: Dict[str, str] = {}
+    vocabulary = set()
+    for entry in species:
+        name = entry.get("comName")
+        if isinstance(name, str):
+            norm = _normalize(name)
+            by_norm.setdefault(norm, name)
+            vocabulary.update(norm.split())
+
+    close = difflib.get_close_matches(
+        normalized, list(by_norm), n=limit, cutoff=0.75
+    )
+    if close:
+        return [by_norm[c] for c in close]
+
+    # No whole name is close: correct the query word by word and search
+    # again, so one misspelled word in a short query still gets somewhere.
+    words = sorted(vocabulary)
+    corrected = []
+    for token in normalized.split():
+        if token in vocabulary:
+            corrected.append(token)
+            continue
+        nearest = difflib.get_close_matches(token, words, n=1, cutoff=0.75)
+        if not nearest:
+            return []
+        corrected.append(nearest[0])
+    found = search_taxonomy(species, " ".join(corrected))
+    return [e["comName"] for e in found[:limit] if e.get("comName")]
+
 
 # A response envelope from the eBird API. Carrying the URL and params alongside
 # the data lets the plugin attach provenance without reconstructing the request.
@@ -332,32 +483,49 @@ class EBirdClient:
     async def get_taxonomy(
         self,
         locale: str = "en",
-        cat: str = "species",
-        fmt: str = "json",
+        cat: Optional[str] = "species",
+        query: Optional[str] = None,
     ) -> ApiResponse:
-        # Serve the common case (English JSON) from the bundled snapshot to
-        # save daily eBird quota. The bundle holds every category, so we filter
-        # in-process by `cat`. Non-English locales and CSV format fall through
-        # to the live API since the bundle is locale=en / fmt=json only.
-        if locale == "en" and fmt == "json":
-            bundle = _load_bundled_taxonomy()
-            if bundle is not None:
-                wanted = {c.strip() for c in cat.split(",") if c.strip()}
-                filtered = (
-                    [e for e in bundle if e.get("category") in wanted]
-                    if wanted
-                    else list(bundle)
-                )
-                return (
-                    filtered,
-                    f"{self.base_url}/ref/taxonomy/ebird",
-                    {"locale": locale, "cat": cat, "fmt": fmt},
-                )
+        """Taxonomy entries, optionally searched by name or code.
 
-        return await self._get(
-            "/ref/taxonomy/ebird",
-            params={"locale": locale, "cat": cat, "fmt": fmt},
+        ``cat`` None means every category. ``query`` is applied in-process
+        (see search_taxonomy) and is never sent upstream; it is echoed in
+        the returned params because it shaped the result.
+        """
+        global _bundle_index
+        wanted = (
+            {c.strip() for c in cat.split(",") if c.strip()} if cat else set()
         )
+        sent: Dict[str, Any] = {"locale": locale, "fmt": "json"}
+        if cat:
+            sent["cat"] = cat
+        url = f"{self.base_url}/ref/taxonomy/ebird"
+
+        # Serve the common case (English) from the bundled snapshot to save
+        # daily eBird quota. The bundle holds every category, so we filter
+        # in-process by `cat`. Non-English locales fall through to the live
+        # API since the bundle is locale=en only.
+        bundle = _load_bundled_taxonomy() if locale == "en" else None
+        if bundle is not None:
+            if query:
+                if _bundle_index is None or len(_bundle_index) != len(bundle):
+                    _bundle_index = [_search_key(e) for e in bundle]
+                found = search_taxonomy(bundle, query, _bundle_index)
+                if wanted:
+                    found = [e for e in found if e.get("category") in wanted]
+                return found, url, {**sent, "query": query}
+            filtered = (
+                [e for e in bundle if e.get("category") in wanted]
+                if wanted
+                else list(bundle)
+            )
+            return filtered, url, sent
+
+        data, url, sent = await self._get("/ref/taxonomy/ebird", params=sent)
+        if query and isinstance(data, list):
+            data = search_taxonomy(data, query)
+            sent = {**sent, "query": query}
+        return data, url, sent
 
     async def get_taxonomy_forms(self, species_code: str) -> ApiResponse:
         # eBird's endpoint is /ref/taxon/forms — NOT /ref/taxonomy/forms

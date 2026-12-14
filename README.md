@@ -288,7 +288,7 @@ logging:
 | `ebird__get_nearby_observations_for_species` | Species observations near a lat/lng |
 | `ebird__get_hotspots` | Hotspots in a region |
 | `ebird__get_nearby_hotspots` | Hotspots near a lat/lng |
-| `ebird__get_taxonomy` | eBird taxonomy (filtered by `cat`, locale) |
+| `ebird__get_taxonomy` | Look up a bird's `speciesCode` by name or code (`query`), or list the taxonomy (filtered by `cat`, locale) |
 | `ebird__get_taxonomy_forms` | Subspecies/hybrid forms for a species code |
 
 ## Operational notes

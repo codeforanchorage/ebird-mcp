@@ -223,7 +223,7 @@ The server exposes the same tool surface as the JS reference `ebird-mcp-server`,
 | `get_nearby_observations_for_species` | One species near a coordinate |
 | `get_hotspots` | Birding hotspots in a region with species totals and last-observation dates |
 | `get_nearby_hotspots` | Hotspots within N km of a coordinate |
-| `get_taxonomy` | eBird species codes, scientific and common names, taxonomy |
+| `get_taxonomy` | Search eBird species codes by common name, scientific name or banding code (`query`); taxonomy listing |
 | `get_taxonomy_forms` | Subspecies and form codes for a species |
 
 !!! note "Tool names in your client"
@@ -249,7 +249,7 @@ Try: *"Give me a deep snapshot of what's birding around Anchorage this week — 
 
 **Target-species hunt (depth on one species)**
 
-`get_taxonomy(cat="species")` to confirm the speciesCode → `get_taxonomy_forms(speciesCode)` to find subspecies and form codes → `get_recent_observations_for_species` against each form separately. Observers may report under any form code, so a single-code query can miss real sightings.
+`get_taxonomy(query="yellow-rumped warbler")` to confirm the speciesCode → `get_taxonomy_forms(speciesCode)` to find subspecies and form codes → `get_recent_observations_for_species` against each form separately. Observers may report under any form code, so a single-code query can miss real sightings.
 
 Try: *"Find every recent Yellow-rumped Warbler sighting in Alaska, including all subspecies."*
 

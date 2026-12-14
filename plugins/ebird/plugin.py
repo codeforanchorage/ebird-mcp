@@ -41,7 +41,11 @@ from core.interfaces import (
     ToolResult,
 )
 from plugins.ebird.config_schema import EBirdPluginConfig
-from plugins.ebird.ebird_client import EBirdClient, QuotaExhausted
+from plugins.ebird.ebird_client import (
+    EBirdClient,
+    QuotaExhausted,
+    suggest_taxon_names,
+)
 from plugins.ebird.schemas import (
     CAVEAT_ABSENCE_OF_EVIDENCE,
     CAVEAT_COUNT_NOT_REPORTED,
@@ -75,6 +79,11 @@ _REGION_RE = re.compile(r"([A-Z]{2}(-[A-Z0-9]+)*|L\d+)")
 _LOCID_RE = re.compile(r"L\d+")
 _SPECIES_RE = re.compile(r"[a-z0-9]+")
 _LOCALE_RE = re.compile(r"[a-z]{2}(_[A-Z]{2})?")
+# get_taxonomy `query`: a bird name or code. Never reaches a URL.
+_MAX_QUERY_CHARS = 100
+# Matches rendered in the text for a `query` search (structuredContent has
+# them all, up to _MAX_STRUCTURED_ROWS).
+_TAXONOMY_SEARCH_TEXT_LIMIT = 25
 _TAXONOMY_CAT = frozenset({"species", "issf", "hybrid", "slash", "spuh", "domestic", "form"})
 
 
@@ -283,8 +292,10 @@ class EBirdPlugin(MCPPlugin):
             "This server exposes the Cornell Lab's eBird v2 API: crowd-sourced "
             "bird observations, hotspots, and taxonomy.\n\n"
             "Workflow — chain tools, never guess identifiers:\n"
-            "1. Resolve the canonical speciesCode with get_taxonomy "
-            "(or get_taxonomy_forms for subspecies/forms).\n"
+            "1. Resolve the canonical speciesCode with "
+            "get_taxonomy(query='american robin') — search by common name, "
+            "scientific name or banding code (get_taxonomy_forms lists a "
+            "species' subspecies/forms).\n"
             "2. Resolve the place: use standard eBird region codes (US, US-AK, "
             "US-AK-020) or find hotspot L-codes with get_hotspots / "
             "get_nearby_hotspots; L-codes work anywhere a regionCode is accepted.\n"
@@ -318,7 +329,7 @@ class EBirdPlugin(MCPPlugin):
                 "letters, sometimes with a digit or shorter (e.g. "
                 "'amerob' for American Robin, 'yerwar1' for Yellow-rumped Warbler). "
                 "These are eBird's internal codes, NOT the 4-letter banding alpha "
-                "codes (AMRO, YRWA). Use get_taxonomy or get_taxonomy_forms to "
+                "codes (AMRO, YRWA). Use get_taxonomy(query=<name>) to "
                 "confirm the exact code — do not guess; many codes are not "
                 "derivable from common names ('norcar' = Northern Cardinal)."
             ),
@@ -375,7 +386,7 @@ class EBirdPlugin(MCPPlugin):
         }
 
         workflow = (
-            "Workflow: (1) get_taxonomy or get_taxonomy_forms to find a speciesCode, "
+            "Workflow: (1) get_taxonomy(query=<bird name>) to find a speciesCode, "
             "(2) get_hotspots / get_nearby_hotspots to find a regionCode or L-code, "
             "(3) call this tool. Never guess speciesCode or location IDs."
         )
@@ -558,23 +569,43 @@ class EBirdPlugin(MCPPlugin):
             ToolDefinition(
                 name="get_taxonomy",
                 description=(
-                    "Get the eBird taxonomy. Returns species codes, common names, scientific "
-                    "names, and taxonomic ordering. Large response — narrow with `cat` if "
-                    "possible. Use this to discover canonical speciesCode values "
-                    "before calling species-specific observation tools."
+                    "Look up birds in the eBird taxonomy. Pass `query` to search by "
+                    "common name, scientific name, speciesCode or 4-letter banding "
+                    "code (e.g. query='american robin', 'Turdus migratorius', "
+                    "'AMRO'); matches come back best-first with the canonical "
+                    "speciesCode to use in the species-specific observation tools. "
+                    "ALWAYS pass `query` when you want a particular bird: without it "
+                    "the tool returns the whole taxonomy in taxonomic order "
+                    "(11,000+ species, truncated), where most birds are out of reach."
                 ),
                 input_schema={
                     "type": "object",
                     "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": (
+                                "Search text: all or part of a common name, a scientific "
+                                "name, a speciesCode, or a 4-letter banding code. Case, "
+                                "accents, hyphens and apostrophes are ignored; every word "
+                                "must match. Fewer words match more (query='robin' lists "
+                                "every robin)."
+                            ),
+                            "maxLength": _MAX_QUERY_CHARS,
+                        },
                         "locale": {
                             "type": "string",
-                            "description": "Locale code for common names (e.g. 'en', 'es'). Default: 'en'.",
+                            "description": (
+                                "Locale code for common names (e.g. 'en', 'es'). Default: "
+                                "'en'. `query` matches names in this locale."
+                            ),
                         },
                         "cat": {
                             "type": "string",
                             "description": (
                                 "Taxonomic category filter: 'species', 'issf', 'hybrid', 'slash', "
-                                "'spuh', 'domestic', 'form'. Default: 'species'."
+                                "'spuh', 'domestic', 'form'. Default: 'species' — or, when "
+                                "`query` is given, every category (so subspecies and hybrids "
+                                "are findable; full species are listed first)."
                             ),
                         },
                     },
@@ -801,9 +832,14 @@ class EBirdPlugin(MCPPlugin):
             )
 
         if tool_name == "get_taxonomy":
+            query = arguments.get("query")
             return await _RETRY(client.get_taxonomy)(
                 locale=arguments.get("locale", "en"),
-                cat=arguments.get("cat", "species"),
+                # A search with no `cat` covers every category: a caller
+                # looking for "Myrtle Warbler" (a subspecies group) should
+                # not have to know eBird files it under 'issf'.
+                cat=arguments.get("cat", None if query else "species"),
+                query=query,
             )
 
         if tool_name == "get_taxonomy_forms":
@@ -892,6 +928,24 @@ def _clamp_and_validate(args: Dict[str, Any]) -> Dict[str, Any]:
             raise ToolInputError(
                 f"Invalid locale: {v!r}. Expected ISO codes like 'en', 'es', 'pt_BR'."
             )
+
+    if "query" in out:
+        v = out["query"]
+        if not isinstance(v, str):
+            raise ToolInputError(
+                f"Invalid query: {v!r}. Expected text, e.g. 'american robin'."
+            )
+        v = v.strip()
+        if len(v) > _MAX_QUERY_CHARS:
+            raise ToolInputError(
+                f"Invalid query: {len(v)} characters. Use a bird name or "
+                f"code of at most {_MAX_QUERY_CHARS} characters."
+            )
+        if v:
+            out["query"] = v
+        else:
+            # Blank means "no search", the same as omitting it.
+            del out["query"]
 
     if out.get("back") is not None:
         out["back"] = _clamp_int(out["back"], 1, 30, "back")
@@ -1215,8 +1269,14 @@ def _build_caveats(
                         f"structuredContent — the full set is several "
                         f"megabytes and would exceed the response limit. "
                         f"summary.total_count is the real figure. "
-                        f"Narrow with `cat`, or do not "
-                        f"treat this list as the whole taxonomy.",
+                        + (
+                            "Add a word to `query` to narrow the search."
+                            if arguments.get("query")
+                            else "To find a particular bird pass `query` "
+                            "(a name or code); otherwise narrow with "
+                            "`cat`, and do not treat this list as the "
+                            "whole taxonomy."
+                        ),
                     )
                 )
             # A hybrid, spuh or slash is an observation the observer could
@@ -1724,6 +1784,11 @@ def _format_body(
     if tool_name == "get_nearby_hotspots":
         return _format_hotspots(data, arguments=arguments, nearby=True)
     if tool_name == "get_taxonomy":
+        query = arguments.get("query")
+        if query:
+            return _format_taxonomy_search(
+                data, query, locale=arguments.get("locale", "en")
+            )
         return _format_taxonomy(data)
     if tool_name == "get_taxonomy_forms":
         return _format_taxonomy_forms(data)
@@ -2378,8 +2443,58 @@ def _format_taxonomy(taxonomy: List[Dict[str, Any]], limit: int = 20) -> str:
         )
     out = "\n\n".join(lines)
     if len(taxonomy) > limit:
-        out += f"\n\n[Showing {limit} of {len(taxonomy)} entries]"
+        out += (
+            f"\n\n[Showing {limit} of {len(taxonomy)} entries, in taxonomic "
+            f"order. To find a particular bird, call get_taxonomy with "
+            f"query=<name or code> instead of reading this list.]"
+        )
     return out
+
+
+def _format_taxonomy_search(
+    matches: List[Dict[str, Any]], query: str, *, locale: str = "en"
+) -> str:
+    """Text for a `query` search: one line per match, best match first."""
+    if not matches:
+        out = (
+            f"No eBird taxonomy entries match {query!r}. This is a search "
+            f"miss, not evidence the bird is unknown to eBird: every word "
+            f"of the query must appear in the name. Try one distinctive "
+            f"word (query='cardinal'), the scientific name, or the eBird "
+            f"spelling of the common name."
+        )
+        if locale == "en":
+            suggestions = suggest_taxon_names(query)
+            if suggestions:
+                out += "\n\nDid you mean: " + "; ".join(suggestions) + "?"
+        return out
+
+    total = len(matches)
+    shown = matches[:_TAXONOMY_SEARCH_TEXT_LIMIT]
+    noun = "entry matches" if total == 1 else "entries match"
+    lines = [
+        f"{total} eBird taxonomy {noun} {query!r}, best match first. "
+        f"Pass the speciesCode (first column) to the species tools.",
+        "",
+        "speciesCode | common name | scientific name | category | banding code",
+    ]
+    for entry in shown:
+        banding = ", ".join(
+            c for c in (entry.get("bandingCodes") or []) if isinstance(c, str)
+        )
+        lines.append(
+            " | ".join(
+                str(entry.get(field) or "?")
+                for field in ("speciesCode", "comName", "sciName", "category")
+            )
+            + f" | {banding or '-'}"
+        )
+    if total > len(shown):
+        lines.append(
+            f"\n[Showing {len(shown)} of {total} matches — add a word to "
+            f"the query to narrow it. structuredContent has the rest.]"
+        )
+    return "\n".join(lines)
 
 
 def _format_taxonomy_forms(forms: Any) -> str:

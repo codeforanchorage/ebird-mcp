@@ -331,6 +331,22 @@ try:
 except Exception as e:
     check("taxonomy", False, repr(e))
 
+# Name search is how a caller actually resolves a bird. American Robin sits
+# ~9,000 rows into taxonomic order, past the structured cap, so finding it
+# proves the search rather than the listing. Also bundle-served: no quota.
+try:
+    r = call_tool("get_taxonomy", {"query": "American Robin"})
+    payload = structured(r)
+    rows = payload["rows"] if payload else []
+    check("taxonomy query resolves a common name to its speciesCode",
+          bool(rows) and rows[0].get("speciesCode") == "amerob",
+          f"first row: {rows[0] if rows else None}")
+    check("taxonomy query result is small and complete",
+          bool(payload) and payload["summary"]["truncated"] is False
+          and payload["summary"]["total_count"] < 50)
+except Exception as e:
+    check("taxonomy query", False, repr(e))
+
 # The chaining capability the server's own instructions describe:
 # a code taken from real data feeds the next tool.
 if first_species:
