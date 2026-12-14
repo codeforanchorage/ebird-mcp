@@ -85,10 +85,12 @@ class FalseZeroTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("hotspot=true", text)
 
     async def test_include_provisional_false_is_named(self):
-        """The strongest of these filters and the least obvious.
+        """The least obvious of these filters.
 
-        Most eBird records are never explicitly reviewed, so excluding
-        unreviewed reports can empty an otherwise-populated result.
+        It excludes flagged reports still awaiting review — the state a
+        recent rarity is usually in. The text must not claim it removes
+        "most" records (it does not), and must say how to include them,
+        because false is also eBird's default.
         """
         text = await _run(
             "get_recent_observations",
@@ -96,7 +98,9 @@ class FalseZeroTests(unittest.IsolatedAsyncioTestCase):
             {"regionCode": "US-AK", "includeProvisional": False},
         )
         self.assertIn("includeProvisional=false", text)
-        self.assertIn("MOST eBird records", text)
+        self.assertIn("awaiting review", text)
+        self.assertIn("includeProvisional=true", text)
+        self.assertNotIn("MOST eBird records", text)
 
     async def test_tight_radius_is_named(self):
         text = await _run(

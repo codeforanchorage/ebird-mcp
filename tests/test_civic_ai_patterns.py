@@ -339,6 +339,25 @@ class NotableIsLocalTests(_TimeFrozenTest):
         )
         self.assertIn("NOTABLE-IS-LOCAL", text)
 
+    async def test_notable_region_is_not_one_record_per_species(self) -> None:
+        # The notable feed is NOT de-duplicated (one species can appear
+        # several times), so the ONE-RECORD-PER-SPECIES caveat would be false.
+        p = _make_plugin()
+        text = await _run(
+            p, "get_notable_observations", {"regionCode": "US-NY"},
+            _fake_obs(20),
+        )
+        self.assertNotIn("ONE-RECORD-PER-SPECIES", text)
+
+    async def test_default_window_is_named_when_back_is_omitted(self) -> None:
+        p = _make_plugin()
+        text = await _run(
+            p, "get_notable_observations", {"regionCode": "US-NY"}, [],
+        )
+        default = p.plugin_config.default_back
+        self.assertIn(f"the last {default} days (the default window)", text)
+        self.assertNotIn("the requested window", text)
+
     async def test_fires_for_notable_nearby_tool(self) -> None:
         p = _make_plugin()
         text = await _run(

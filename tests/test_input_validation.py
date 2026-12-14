@@ -23,6 +23,7 @@ import unittest
 from typing import Any, Dict, List
 from unittest.mock import patch
 
+from core.interfaces import ToolInputError
 from plugins.ebird.plugin import EBirdPlugin, _clamp_and_validate
 
 
@@ -205,6 +206,101 @@ class ToolSchemaCeilingTests(unittest.TestCase):
             self.assertEqual(prop["maximum"], 1000, tool.name)
             self.assertIn("1-1000", prop["description"], tool.name)
         self.assertGreaterEqual(seen, 5)
+
+
+# ---- Explicit null, non-string and non-finite arguments ----------------------
+
+
+class NullArgumentTests(unittest.IsolatedAsyncioTestCase):
+    """An explicit JSON null means "omitted". It must not slip past a clamp
+    or a default: ``arguments.get(key, default)`` returns None for a
+    present-but-null key."""
+
+    def test_null_values_are_dropped(self) -> None:
+        out = _clamp_and_validate(
+            {"regionCode": "US-AK", "maxResults": None, "back": None,
+             "cat": None, "locale": None}
+        )
+        self.assertEqual(out, {"regionCode": "US-AK"})
+
+    async def test_null_max_results_still_gets_the_default(self) -> None:
+        plugin = _make_plugin()
+        seen: Dict[str, Any] = {}
+
+        async def _recent(**kwargs: Any):
+            seen.update(kwargs)
+            return [], "http://unused", {}
+
+        plugin.client.get_recent_observations = _recent  # type: ignore[union-attr]
+        result = await plugin.execute_tool(
+            "get_recent_observations",
+            {"regionCode": "US-AK", "maxResults": None, "back": None},
+        )
+        self.assertTrue(result.success, result.error_message)
+        self.assertEqual(
+            seen["max_results"], plugin.plugin_config.default_max_results
+        )
+        self.assertEqual(seen["back"], plugin.plugin_config.default_back)
+
+    async def test_null_cat_and_locale_use_the_defaults(self) -> None:
+        plugin = _make_plugin()
+        seen: Dict[str, Any] = {}
+
+        async def _taxonomy(**kwargs: Any):
+            seen.update(kwargs)
+            return [], "http://unused", {}
+
+        plugin.client.get_taxonomy = _taxonomy  # type: ignore[union-attr]
+        result = await plugin.execute_tool(
+            "get_taxonomy", {"cat": None, "locale": None}
+        )
+        self.assertTrue(result.success, result.error_message)
+        self.assertEqual(seen, {"locale": "en", "cat": "species"})
+
+
+class MalformedArgumentTests(unittest.TestCase):
+    """Wrong-typed and non-finite values are caller errors, not faults."""
+
+    def test_trailing_newline_rejected(self) -> None:
+        # `$` with .match() accepts a trailing newline; fullmatch does not.
+        for args, name in (
+            ({"regionCode": "US\n"}, "regionCode"),
+            ({"regionCode": "L123\n"}, "regionCode"),
+            ({"speciesCode": "amerob\n"}, "speciesCode"),
+            ({"locale": "en\n"}, "locale"),
+        ):
+            with self.subTest(args=args):
+                with self.assertRaises(ToolInputError) as ctx:
+                    _clamp_and_validate(args)
+                self.assertIn(f"Invalid {name}", str(ctx.exception))
+
+    def test_non_string_cat_rejected(self) -> None:
+        for cat in (["species"], {"a": 1}, 5):
+            with self.subTest(cat=cat):
+                with self.assertRaises(ToolInputError) as ctx:
+                    _clamp_and_validate({"cat": cat})
+                self.assertIn("Invalid cat", str(ctx.exception))
+
+    def test_infinite_integers_rejected(self) -> None:
+        # json.loads accepts Infinity; int(inf) raises OverflowError.
+        for name in ("back", "maxResults", "dist"):
+            with self.subTest(name=name):
+                with self.assertRaises(ToolInputError) as ctx:
+                    _clamp_and_validate({name: float("inf")})
+                self.assertIn(f"Invalid {name}", str(ctx.exception))
+
+    def test_fmt_json_tolerated_and_csv_rejected(self) -> None:
+        # `fmt` is no longer offered; the old default must not break callers.
+        self.assertEqual(_clamp_and_validate({"fmt": "json"}), {})
+        with self.assertRaises(ToolInputError) as ctx:
+            _clamp_and_validate({"fmt": "csv"})
+        self.assertIn("Invalid fmt", str(ctx.exception))
+
+    def test_taxonomy_tool_no_longer_offers_fmt(self) -> None:
+        tool = next(
+            t for t in _make_plugin().get_tools() if t.name == "get_taxonomy"
+        )
+        self.assertNotIn("fmt", tool.input_schema["properties"])
 
 
 if __name__ == "__main__":  # pragma: no cover

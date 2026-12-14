@@ -68,13 +68,14 @@ logger = logging.getLogger(__name__)
 
 
 # Strict regexes for arguments that flow into URL paths. Defense against
-# path traversal / unintended endpoint hits at the eBird API.
-_REGION_RE = re.compile(r"^([A-Z]{2}(-[A-Z0-9]+)*|L\d+)$")
-_LOCID_RE = re.compile(r"^L\d+$")
-_SPECIES_RE = re.compile(r"^[a-z0-9]+$")
-_LOCALE_RE = re.compile(r"^[a-z]{2}(_[A-Z]{2})?$")
+# path traversal / unintended endpoint hits at the eBird API. Always applied
+# with .fullmatch(): with .match(), `$` also matches before a trailing
+# newline, so "US\n" would pass.
+_REGION_RE = re.compile(r"([A-Z]{2}(-[A-Z0-9]+)*|L\d+)")
+_LOCID_RE = re.compile(r"L\d+")
+_SPECIES_RE = re.compile(r"[a-z0-9]+")
+_LOCALE_RE = re.compile(r"[a-z]{2}(_[A-Z]{2})?")
 _TAXONOMY_CAT = frozenset({"species", "issf", "hybrid", "slash", "spuh", "domestic", "form"})
-_TAXONOMY_FMT = frozenset({"json", "csv"})
 
 
 # Tool grouping — drives caveat dispatch and per-tool body decisions.
@@ -104,9 +105,10 @@ _NOTABLE_TOOLS = frozenset({
 # in the whole region," not a per-location feed — filtering their results by
 # location silently undercounts. (The /geo/ nearby variants share this shape
 # but are already spatially scoped, so the misuse doesn't arise.)
+# get_notable_observations is NOT here: the notable feed returns every
+# notable report, so one species can appear several times.
 _REGION_DEDUPED_TOOLS = frozenset({
     "get_recent_observations",
-    "get_notable_observations",
 })
 
 _SPECIES_SPECIFIC_TOOLS = frozenset({
@@ -281,7 +283,7 @@ class EBirdPlugin(MCPPlugin):
             "This server exposes the Cornell Lab's eBird v2 API: crowd-sourced "
             "bird observations, hotspots, and taxonomy.\n\n"
             "Workflow — chain tools, never guess identifiers:\n"
-            "1. Resolve the canonical 6-letter speciesCode with get_taxonomy "
+            "1. Resolve the canonical speciesCode with get_taxonomy "
             "(or get_taxonomy_forms for subspecies/forms).\n"
             "2. Resolve the place: use standard eBird region codes (US, US-AK, "
             "US-AK-020) or find hotspot L-codes with get_hotspots / "
@@ -312,7 +314,8 @@ class EBirdPlugin(MCPPlugin):
         species_code = {
             "type": "string",
             "description": (
-                "eBird 6-letter species code — lowercase and CASE-SENSITIVE (e.g. "
+                "eBird species code — lowercase and CASE-SENSITIVE, usually 6 "
+                "letters, sometimes with a digit or shorter (e.g. "
                 "'amerob' for American Robin, 'yerwar1' for Yellow-rumped Warbler). "
                 "These are eBird's internal codes, NOT the 4-letter banding alpha "
                 "codes (AMRO, YRWA). Use get_taxonomy or get_taxonomy_forms to "
@@ -356,7 +359,10 @@ class EBirdPlugin(MCPPlugin):
         }
         include_provisional = {
             "type": "boolean",
-            "description": "Include observations not yet reviewed. Default: true.",
+            "description": (
+                "Also include flagged observations that are still awaiting "
+                "review. Default: false (eBird's own default)."
+            ),
         }
         hotspot = {
             "type": "boolean",
@@ -554,7 +560,7 @@ class EBirdPlugin(MCPPlugin):
                 description=(
                     "Get the eBird taxonomy. Returns species codes, common names, scientific "
                     "names, and taxonomic ordering. Large response — narrow with `cat` if "
-                    "possible. Use this to discover canonical 6-letter speciesCode values "
+                    "possible. Use this to discover canonical speciesCode values "
                     "before calling species-specific observation tools."
                 ),
                 input_schema={
@@ -570,11 +576,6 @@ class EBirdPlugin(MCPPlugin):
                                 "Taxonomic category filter: 'species', 'issf', 'hybrid', 'slash', "
                                 "'spuh', 'domestic', 'form'. Default: 'species'."
                             ),
-                        },
-                        "fmt": {
-                            "type": "string",
-                            "enum": ["json", "csv"],
-                            "description": "Response format. Default: 'json'.",
                         },
                     },
                 },
@@ -803,7 +804,6 @@ class EBirdPlugin(MCPPlugin):
             return await _RETRY(client.get_taxonomy)(
                 locale=arguments.get("locale", "en"),
                 cat=arguments.get("cat", "species"),
-                fmt=arguments.get("fmt", "json"),
             )
 
         if tool_name == "get_taxonomy_forms":
@@ -840,12 +840,17 @@ def _clamp_and_validate(args: Dict[str, Any]) -> Dict[str, Any]:
     eBird accepts — better than a 400 round-trip. String args that flow into
     URL paths or take a known set of values are rejected outright with a
     clear error.
+
+    An explicit JSON null is treated as "argument omitted" and dropped here,
+    once. Downstream code reads arguments with ``.get(key, default)``, which
+    returns None for a present-but-null key — so a null ``maxResults`` used
+    to skip both the clamp and the default and reach eBird uncapped.
     """
-    out = dict(args)
+    out = {k: v for k, v in args.items() if v is not None}
 
     if "regionCode" in out and out["regionCode"] is not None:
         v = out["regionCode"]
-        if not isinstance(v, str) or not _REGION_RE.match(v):
+        if not isinstance(v, str) or not _REGION_RE.fullmatch(v):
             raise ToolInputError(
                 f"Invalid regionCode: {v!r}. Expected e.g. 'US', 'US-NY', "
                 f"'US-NY-109', or a hotspot location ID like 'L12345'."
@@ -853,28 +858,37 @@ def _clamp_and_validate(args: Dict[str, Any]) -> Dict[str, Any]:
 
     if "speciesCode" in out and out["speciesCode"] is not None:
         v = out["speciesCode"]
-        if not isinstance(v, str) or not _SPECIES_RE.match(v):
+        if not isinstance(v, str) or not _SPECIES_RE.fullmatch(v):
             raise ToolInputError(
                 f"Invalid speciesCode: {v!r}. Expected lowercase alphanumeric, "
-                f"e.g. 'amecro' for American Crow. Note: these are 6-letter "
-                f"eBird internal codes, NOT 4-letter banding alpha codes."
+                f"e.g. 'amecro' for American Crow. Note: these are eBird's "
+                f"own codes (usually 6 letters), NOT 4-letter banding alpha "
+                f"codes."
             )
 
     if "cat" in out and out["cat"] is not None:
         v = out["cat"]
-        if v not in _TAXONOMY_CAT:
+        # isinstance first: an unhashable value (a list) would raise
+        # TypeError on the set lookup and be logged as a server fault.
+        if not isinstance(v, str) or v not in _TAXONOMY_CAT:
             raise ToolInputError(
                 f"Invalid cat: {v!r}. Allowed: {sorted(_TAXONOMY_CAT)}."
             )
 
-    if "fmt" in out and out["fmt"] is not None:
-        v = out["fmt"]
-        if v not in _TAXONOMY_FMT:
-            raise ToolInputError(f"Invalid fmt: {v!r}. Allowed: {sorted(_TAXONOMY_FMT)}.")
+    # `fmt` is no longer a tool argument (the CSV path never worked: the
+    # response was parsed as JSON). "json" is still accepted so an older
+    # caller that sends the default keeps working.
+    if "fmt" in out:
+        if out["fmt"] != "json":
+            raise ToolInputError(
+                f"Invalid fmt: {out['fmt']!r}. Only JSON is supported; omit "
+                f"this argument."
+            )
+        del out["fmt"]
 
     if "locale" in out and out["locale"] is not None:
         v = out["locale"]
-        if not isinstance(v, str) or not _LOCALE_RE.match(v):
+        if not isinstance(v, str) or not _LOCALE_RE.fullmatch(v):
             raise ToolInputError(
                 f"Invalid locale: {v!r}. Expected ISO codes like 'en', 'es', 'pt_BR'."
             )
@@ -915,7 +929,8 @@ def _clamp_int(value: Any, lo: int, hi: int, name: str) -> int:
     """
     try:
         i = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: json.loads accepts Infinity, and int(inf) raises it.
         raise ToolInputError(f"Invalid {name}: {value!r}. Expected integer.")
     return max(lo, min(hi, i))
 
@@ -1127,7 +1142,7 @@ def _build_caveats(
         # L-code (the list is then location-scoped — nothing to misfilter).
         if tool_name in _REGION_DEDUPED_TOOLS:
             region = arguments.get("regionCode")
-            if isinstance(region, str) and not _LOCID_RE.match(region):
+            if isinstance(region, str) and not _LOCID_RE.fullmatch(region):
                 caveats.append(
                     _caveat(
                         CAVEAT_ONE_RECORD_PER_SPECIES, _REGION_DEDUPED_CAVEAT
@@ -1251,7 +1266,9 @@ def _build_caveats(
             caveats.append(
                 _caveat(
                     CAVEAT_ABSENCE_OF_EVIDENCE,
-                    _empty_observation_body(tool_name, arguments),
+                    _empty_observation_body(
+                        tool_name, arguments, plugin_config.default_back
+                    ),
                     in_body=True,
                 )
             )
@@ -1367,9 +1384,14 @@ def _window_staleness_caveat(
     """Fires when the most recent observation in the result is much older than
     expected for the requested ``back`` window. Implies low birding effort
     rather than species turnover."""
-    back = requested_back if isinstance(requested_back, int) else default_back
+    requested = isinstance(requested_back, int)
+    back = requested_back if requested else default_back
     if not isinstance(back, int) or back <= 0:
         return None
+    window = (
+        f"you requested back={back}" if requested
+        else f"default window, back={back}"
+    )
 
     max_date: Optional[dt.datetime] = None
     for obs in observations:
@@ -1386,7 +1408,7 @@ def _window_staleness_caveat(
         return _caveat(
             CAVEAT_WINDOW_STALENESS,
             f"⚠️ WINDOW STALENESS: most recent observation is {days_old} days "
-            f"old (you requested back={back}). No fresh observations in this "
+            f"old ({window}). No fresh observations in this "
             f"window — suggests low birding effort recently, not necessarily "
             f"species turnover.",
         )
@@ -1695,6 +1717,7 @@ def _format_body(
             include_observer=plugin_config.include_observer_name,
             tool_name=tool_name,
             arguments=arguments,
+            default_back=plugin_config.default_back,
         )
     if tool_name == "get_hotspots":
         return _format_hotspots(data, arguments=arguments, nearby=False)
@@ -1713,9 +1736,10 @@ def _format_observations(
     include_observer: bool,
     tool_name: str,
     arguments: Dict[str, Any],
+    default_back: Optional[int] = None,
 ) -> str:
     if not observations:
-        return _empty_observation_body(tool_name, arguments)
+        return _empty_observation_body(tool_name, arguments, default_back)
 
     query_lat = arguments.get("lat") if tool_name in _NEARBY_OBSERVATION_TOOLS else None
     query_lng = arguments.get("lng") if tool_name in _NEARBY_OBSERVATION_TOOLS else None
@@ -2038,9 +2062,11 @@ def _narrowing_filters(arguments: Dict[str, Any]) -> List[str]:
     """Caller-applied filters that can manufacture a zero-record result.
 
     A zero produced by `hotspot=true` is a different claim from a zero
-    over the whole region, and `includeProvisional=false` is stronger than
-    it looks: MOST eBird records are never explicitly reviewed, so
-    excluding unreviewed reports can empty an otherwise-populated result.
+    over the whole region. Provisional records (flagged, awaiting review)
+    are excluded unless `includeProvisional=true` — that is eBird's
+    default, so it applies when the argument is omitted as well as when
+    it is false. It removes only flagged reports, but those are exactly
+    the rare and out-of-season ones a zero-record question is often about.
     The request already carries this diagnostic; not reporting it lets a
     filtered zero read as an absolute one.
     """
@@ -2052,9 +2078,11 @@ def _narrowing_filters(arguments: Dict[str, Any]) -> List[str]:
         )
     if arguments.get("includeProvisional") is False:
         applied.append(
-            "includeProvisional=false — unreviewed reports were excluded, "
-            "and MOST eBird records are never explicitly reviewed, so this "
-            "removes far more than it sounds like it does"
+            "includeProvisional=false — flagged reports still awaiting "
+            "review were excluded; a recent rare or out-of-season sighting "
+            "is often in exactly that state. Omitting the argument does "
+            "the same (false is eBird's default); pass "
+            "includeProvisional=true to include them"
         )
     dist = arguments.get("dist")
     if isinstance(dist, int) and dist <= 5:
@@ -2065,7 +2093,11 @@ def _narrowing_filters(arguments: Dict[str, Any]) -> List[str]:
     return applied
 
 
-def _empty_observation_body(tool_name: str, arguments: Dict[str, Any]) -> str:
+def _empty_observation_body(
+    tool_name: str,
+    arguments: Dict[str, Any],
+    default_back: Optional[int] = None,
+) -> str:
     """Body text for an empty observation result. Frames absence as
     sampling, not biology — eBird is opt-in, so 'no records' usually means
     'no one looked.' This is the headline civic-AI move for eBird and must
@@ -2073,7 +2105,12 @@ def _empty_observation_body(tool_name: str, arguments: Dict[str, Any]) -> str:
     species = arguments.get("speciesCode")
     region = arguments.get("regionCode")
     back = arguments.get("back")
-    window = f"the last {back} days" if isinstance(back, int) else "the requested window"
+    if isinstance(back, int):
+        window = f"the last {back} days"
+    elif isinstance(default_back, int):
+        window = f"the last {default_back} days (the default window)"
+    else:
+        window = "the default window"
 
     filters = _narrowing_filters(arguments)
     filter_note = ""

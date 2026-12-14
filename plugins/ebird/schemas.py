@@ -180,7 +180,8 @@ _OBSERVATION_ROW = {
         "speciesCode": {
             "type": ["string", "null"],
             "description": (
-                "eBird's 6-letter internal code — the identifier to feed "
+                "eBird's own species code (usually 6 letters, sometimes "
+                "with a digit) — the identifier to feed "
                 "back into species-specific tools. NOT a banding alpha code."
             ),
         },
