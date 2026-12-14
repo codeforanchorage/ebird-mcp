@@ -631,7 +631,7 @@
 </tr>
 <tr>
 <td><code>get_taxonomy</code></td>
-<td>eBird species codes, scientific and common names, taxonomy</td>
+<td>Search eBird species codes by common name, scientific name or banding code (<code>query</code>); taxonomy listing</td>
 </tr>
 <tr>
 <td><code>get_taxonomy_forms</code></td>
@@ -653,7 +653,7 @@
 <p><code>get_hotspots(regionCode)</code> to enumerate locations → sort by <code>latestObsDt</code> to skip stale ones → for each active hotspot, <code>get_recent_observations(locId)</code> → aggregate. The single region-wide call deduplicates to one record per species; fanning out per-hotspot gives you the per-location feeds it omits.</p>
 <p>Try: <em>"Give me a deep snapshot of what's birding around Anchorage this week — fan out across the active hotspots."</em></p>
 <p><strong>Target-species hunt (depth on one species)</strong></p>
-<p><code>get_taxonomy(cat="species")</code> to confirm the speciesCode → <code>get_taxonomy_forms(speciesCode)</code> to find subspecies and form codes → <code>get_recent_observations_for_species</code> against each form separately. Observers may report under any form code, so a single-code query can miss real sightings.</p>
+<p><code>get_taxonomy(query="yellow-rumped warbler")</code> to confirm the speciesCode → <code>get_taxonomy_forms(speciesCode)</code> to find subspecies and form codes → <code>get_recent_observations_for_species</code> against each form separately. Observers may report under any form code, so a single-code query can miss real sightings.</p>
 <p>Try: <em>"Find every recent Yellow-rumped Warbler sighting in Alaska, including all subspecies."</em></p>
 <hr />
 <h2 id="self-host">Self-host<a class="headerlink" href="#self-host" title="Permanent link">&para;</a></h2>
