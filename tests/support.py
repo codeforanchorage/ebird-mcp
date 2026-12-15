@@ -16,17 +16,37 @@ to every test when the suite is run under pytest.
 """
 
 import server.http_handler as http_handler
+from core import logging_utils
+from server.adapters import aws_lambda
 
 _GLOBALS = ("_plugin_manager", "_mcp_server", "_config")
 
+# Since opencontext-core 1.5.0 the Lambda adapter also keeps one event
+# loop for the life of the process, and the log-value cap is module state
+# set from the config. Both leak between tests the same way.
+_EXTRA_GLOBALS = (
+    (aws_lambda, "_handler"),
+    (aws_lambda, "_loop"),
+    (logging_utils, "_log_value_max_bytes"),
+)
+
 
 def snapshot_http_handler_globals():
-    return {name: getattr(http_handler, name) for name in _GLOBALS}
+    snapshot = {name: getattr(http_handler, name) for name in _GLOBALS}
+    snapshot["_extra"] = [
+        (module, name, getattr(module, name))
+        for module, name in _EXTRA_GLOBALS
+    ]
+    return snapshot
 
 
 def restore_http_handler_globals(snapshot):
     for name, value in snapshot.items():
-        setattr(http_handler, name, value)
+        if name == "_extra":
+            for module, attr, saved in value:
+                setattr(module, attr, saved)
+        else:
+            setattr(http_handler, name, value)
 
 
 def reset_http_handler_globals():

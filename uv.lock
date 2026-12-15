@@ -387,7 +387,7 @@ requires-dist = [
     { name = "aiohttp", marker = "extra == 'dev'", specifier = ">=3.8.0" },
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "jsonschema", marker = "extra == 'dev'", specifier = ">=4.0.0" },
-    { name = "opencontext-core", git = "https://github.com/codeforanchorage/opencontext-core?rev=v1.4.1" },
+    { name = "opencontext-core", git = "https://github.com/codeforanchorage/opencontext-core?rev=v1.5.1" },
     { name = "pydantic", specifier = ">=2.0.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.0.0" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.21.0" },
@@ -746,8 +746,8 @@ wheels = [
 
 [[package]]
 name = "opencontext-core"
-version = "1.4.1"
-source = { git = "https://github.com/codeforanchorage/opencontext-core?rev=v1.4.1#9ee59d0958596f4aff4e6217cbb864ed8b48b86d" }
+version = "1.5.1"
+source = { git = "https://github.com/codeforanchorage/opencontext-core?rev=v1.5.1#703d00267056123a26d6180a60bd8509824d8f01" }
 dependencies = [
     { name = "pydantic" },
     { name = "python-json-logger" },
