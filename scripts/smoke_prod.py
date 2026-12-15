@@ -23,7 +23,7 @@ chained into the next tool the way the server's own instructions say.
 REQUEST BUDGET
 --------------
 Prod sits behind a WAF rate rule of 50 requests per 5 minutes per IP,
-aggregated on (IP, Host). This script makes ~34 requests and paces them,
+aggregated on (IP, Host). This script makes ~35 requests and paces them,
 so a single run is comfortable but two back-to-back runs inside five
 minutes WILL trip it -- a burst of 403s means the WAF, not a regression.
 It also spends ~7 calls against the eBird daily quota (1000/day); the
@@ -152,7 +152,7 @@ except Exception as e:
 # tools/list: names, titles, schemas.
 try:
     tools = rpc("tools/list")["result"]["tools"]
-    check("tools/list returns the full tool surface", len(tools) == 11, f"{len(tools)} tools")
+    check("tools/list returns the full tool surface", len(tools) == 12, f"{len(tools)} tools")
     check("every tool name is plugin-prefixed",
           all(t["name"].startswith("ebird__") for t in tools))
     untitled = [t["name"] for t in tools if not t.get("title")]
@@ -362,6 +362,22 @@ try:
 except Exception as e:
     check("find_region", False, repr(e))
 
+# The all-time species list: one eBird call for bare codes, named from the
+# bundled taxonomy. A county with a long history, so the list is long and
+# every row has a name; only the invariants are asserted.
+try:
+    r = call_tool("get_species_list", {"regionCode": "US-AK-020"})
+    payload = structured(r)
+    rows = payload["rows"] if payload else []
+    summary = payload["summary"] if payload else {}
+    check("get_species_list returns a named all-time list",
+          len(rows) > 100 and all(row.get("comName") for row in rows)
+          and summary.get("categories", {}).get("species", 0) > 100
+          and summary.get("region_total") == len(rows),
+          f"{len(rows)} rows, categories {summary.get('categories')}")
+except Exception as e:
+    check("get_species_list", False, repr(e))
+
 # The chaining capability the server's own instructions describe:
 # a code taken from real data feeds the next tool.
 if first_species:
@@ -400,7 +416,7 @@ MODERN_META = {
     "io.modelcontextprotocol/clientCapabilities": {},
 }
 SERVER_NAME = "eBird MCP"
-TOOL_COUNT = 11
+TOOL_COUNT = 12
 
 
 def modern(method, params=None, rid=None, name=None, version=MODERN):

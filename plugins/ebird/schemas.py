@@ -610,3 +610,88 @@ REGIONS_SCHEMA = _envelope(
     },
     summary=_summary(),
 )
+
+
+# ---- Species list rows ----------------------------------------------------
+
+_SPECIES_LIST_ROW = {
+    "type": "object",
+    "properties": {
+        "speciesCode": {
+            "type": "string",
+            "description": (
+                "eBird's code for the taxon, as eBird returned it. Pass it "
+                "to the species-specific observation tools."
+            ),
+        },
+        "comName": {
+            "type": ["string", "null"],
+            "description": (
+                "English common name. Null when this server's taxonomy "
+                "copy does not know the code."
+            ),
+        },
+        "sciName": {
+            "type": ["string", "null"],
+            "description": "Scientific name; null as for comName.",
+        },
+        "category": {
+            "type": ["string", "null"],
+            "description": (
+                "eBird taxonomic category. Region lists hold 'species' and "
+                "also 'hybrid' and 'form' entries: ONLY 'species' rows "
+                "count toward a species total."
+            ),
+        },
+        "familyComName": {
+            "type": ["string", "null"],
+            "description": "Family common name; null as for comName.",
+        },
+        "familySciName": {
+            "type": ["string", "null"],
+            "description": "Family scientific name; null as for comName.",
+        },
+        "order": {
+            "type": ["string", "null"],
+            "description": "Taxonomic order; null as for comName.",
+        },
+    },
+}
+
+SPECIES_LIST_SCHEMA = _envelope(
+    rows={
+        "type": "array",
+        "description": (
+            "Every taxon eBird lists for the region, all time, in "
+            "taxonomic order; or, when a `query` was given, the ones "
+            "matching it, best match first. The list includes introduced "
+            "and escaped birds and one-off vagrants: a row means eBird "
+            "has a record there, not that the bird is regular."
+        ),
+        "items": _SPECIES_LIST_ROW,
+    },
+    summary=_summary(
+        {
+            "region_total": {
+                "type": "integer",
+                "minimum": 0,
+                "description": (
+                    "Taxa in the region's whole list, before `query`. 0 "
+                    "means eBird lists nothing for the regionCode, which "
+                    "is also what it answers for a code it does not "
+                    "recognise."
+                ),
+            },
+            "categories": {
+                "type": "object",
+                "description": (
+                    "Row count per eBird taxonomic category in `rows`. "
+                    "categories.species is the species total; the keys "
+                    "are eBird's category values, so this is an open "
+                    "object."
+                ),
+                "additionalProperties": {"type": "integer", "minimum": 0},
+            },
+        }
+    ),
+)

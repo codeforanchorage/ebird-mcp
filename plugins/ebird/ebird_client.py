@@ -248,6 +248,54 @@ def suggest_taxon_names(query: str, limit: int = 5) -> List[str]:
     return [e["comName"] for e in found[:limit] if e.get("comName")]
 
 
+# speciesCode -> taxonomy entry, for the bundle it was built from. Keyed on
+# the bundle object itself so a replaced bundle is never served stale.
+_by_code_cache: Optional[Tuple[Any, Dict[str, Dict[str, Any]]]] = None
+
+
+def _bundled_taxa_by_code() -> Optional[Dict[str, Dict[str, Any]]]:
+    """The bundled taxonomy keyed by speciesCode; None without a bundle."""
+    global _by_code_cache
+    bundle = _load_bundled_taxonomy()
+    if bundle is None:
+        return None
+    if _by_code_cache is None or _by_code_cache[0] is not bundle:
+        by_code = {
+            e["speciesCode"]: e
+            for e in bundle
+            if isinstance(e, dict) and isinstance(e.get("speciesCode"), str)
+        }
+        _by_code_cache = (bundle, by_code)
+    return _by_code_cache[1]
+
+
+def taxonomy_matches(query: str, limit: int = 3) -> Optional[List[str]]:
+    """Common names of the best taxonomy matches for `query`, anywhere in
+    the world; None without a bundle. Lets a species-list miss say whether
+    eBird knows the bird at all."""
+    global _bundle_index
+    bundle = _load_bundled_taxonomy()
+    if bundle is None:
+        return None
+    if _bundle_index is None or len(_bundle_index) != len(bundle):
+        _bundle_index = [_search_key(e) for e in bundle]
+    found = search_taxonomy(bundle, query, _bundle_index)
+    return [e["comName"] for e in found[:limit] if e.get("comName")]
+
+
+class SpeciesList(list):
+    """The taxa of a region's species list (after any `query` filter).
+
+    ``region_total`` is the size of the region's whole list, which a
+    filtered result would otherwise lose: zero matches out of 310 and zero
+    out of zero are different answers. ``named`` is False when no bundled
+    taxonomy was available to turn codes into names.
+    """
+
+    region_total: int = 0
+    named: bool = True
+
+
 def _detail_param(detail: str) -> Optional[str]:
     """`detail` as sent upstream: 'full', or nothing — simple is eBird's
     default, and leaving it out keeps the echoed query minimal."""
@@ -589,6 +637,35 @@ class EBirdClient:
             sent["type"] = region_type
         url = f"{self.base_url}/ref/region/list"
         return [regions.region_row(r) for r in found], url, sent
+
+    async def get_species_list(
+        self, region_code: str, query: Optional[str] = None
+    ) -> ApiResponse:
+        """Every taxon eBird lists for a region, all time, with names.
+
+        eBird returns bare speciesCodes in taxonomic order; the names come
+        from the bundled taxonomy, so this is one eBird call whatever the
+        size of the list. ``query`` filters in-process (see
+        search_taxonomy) and is echoed in the params, never sent upstream.
+        A code the bundle does not know keeps its row, without names.
+        """
+        endpoint = f"/product/spplist/{region_code}"
+        codes, url, sent = await self._get(endpoint)
+        by_code = _bundled_taxa_by_code()
+        entries: List[Dict[str, Any]] = []
+        for code in codes if isinstance(codes, list) else []:
+            if not isinstance(code, str):
+                continue
+            known = by_code.get(code) if by_code is not None else None
+            entries.append(known if known is not None else {"speciesCode": code})
+        total = len(entries)
+        if query:
+            entries = search_taxonomy(entries, query)
+            sent = {**sent, "query": query}
+        result = SpeciesList(entries)
+        result.region_total = total
+        result.named = by_code is not None
+        return result, url, sent
 
     async def get_taxonomy_forms(self, species_code: str) -> ApiResponse:
         # eBird's endpoint is /ref/taxon/forms — NOT /ref/taxonomy/forms

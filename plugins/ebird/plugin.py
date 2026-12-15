@@ -48,6 +48,7 @@ from plugins.ebird.ebird_client import (
     RegionListUnavailable,
     UnknownParentRegion,
     suggest_taxon_names,
+    taxonomy_matches,
 )
 from plugins.ebird.schemas import (
     CAVEAT_ABSENCE_OF_EVIDENCE,
@@ -68,6 +69,7 @@ from plugins.ebird.schemas import (
     HOTSPOTS_SCHEMA,
     OBSERVATIONS_SCHEMA,
     REGIONS_SCHEMA,
+    SPECIES_LIST_SCHEMA,
     TAXONOMY_FORMS_SCHEMA,
     TAXONOMY_SCHEMA,
 )
@@ -222,6 +224,7 @@ TOOL_TITLES = {
     "get_taxonomy": "Taxonomy Lookup",
     "get_taxonomy_forms": "Taxonomy Forms",
     "find_region": "Region Lookup",
+    "get_species_list": "Species List",
 }
 
 
@@ -241,6 +244,7 @@ TOOL_OUTPUT_SCHEMAS = {
     "get_taxonomy": TAXONOMY_SCHEMA,
     "get_taxonomy_forms": TAXONOMY_FORMS_SCHEMA,
     "find_region": REGIONS_SCHEMA,
+    "get_species_list": SPECIES_LIST_SCHEMA,
 }
 
 
@@ -318,7 +322,9 @@ class EBirdPlugin(MCPPlugin):
             "code that does not exist returns an empty result, not an error. "
             "Find hotspot L-codes with get_hotspots / get_nearby_hotspots; "
             "L-codes work anywhere a regionCode is accepted.\n"
-            "3. Query observations with the region/species/nearby tools.\n\n"
+            "3. Query observations with the region/species/nearby tools. "
+            "They reach back 30 days at most; for which birds have EVER been "
+            "recorded in a region, use get_species_list.\n\n"
             "Data caveats that apply to every tool:\n"
             "- eBird is opt-in observation logging, not a systematic survey. Zero "
             "records means 'not reported in this window', never 'absent'.\n"
@@ -717,6 +723,42 @@ class EBirdPlugin(MCPPlugin):
                     },
                 },
             ),
+            ToolDefinition(
+                name="get_species_list",
+                description=(
+                    "List every bird eBird has on record for a region, all "
+                    "time: the region's species list, with common and "
+                    "scientific names, in taxonomic order. Use it for 'what "
+                    "birds occur in X' and, with `query`, for 'has a Y ever "
+                    "been recorded in X' (regionCode='US-AK', "
+                    "query='sea-eagle'). The observation tools only reach "
+                    "back 30 days; this is the all-time list. It includes "
+                    "hybrids, introduced and escaped birds and one-off "
+                    "vagrants, so a bird being listed does not mean it is "
+                    "regular there, and only category 'species' rows count "
+                    "toward a species total. It says nothing about when or "
+                    "how often a bird was seen."
+                ),
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "regionCode": region_code,
+                        "query": {
+                            "type": "string",
+                            "description": (
+                                "Keep only birds matching this text: all or "
+                                "part of a common name, a scientific name, a "
+                                "speciesCode or a 4-letter banding code. Case, "
+                                "accents, hyphens and apostrophes are ignored; "
+                                "every word must match. Omit for the whole "
+                                "list."
+                            ),
+                            "maxLength": _MAX_QUERY_CHARS,
+                        },
+                    },
+                    "required": ["regionCode"],
+                },
+            ),
         ]
 
         # Attach display titles and output schemas. Done here rather than
@@ -972,6 +1014,12 @@ class EBirdPlugin(MCPPlugin):
                 )
             return await client.find_regions(
                 query=query, parent=parent, region_type=region_type
+            )
+
+        if tool_name == "get_species_list":
+            return await _RETRY(client.get_species_list)(
+                region_code=_require(arguments, "regionCode"),
+                query=arguments.get("query"),
             )
 
         raise _UnknownTool(tool_name)
@@ -1560,6 +1608,37 @@ def _build_caveats(
                     )
                 )
 
+        if tool_name == "get_species_list" and isinstance(data, list):
+            total = len(data)
+            if total > _MAX_STRUCTURED_ROWS:
+                caveats.append(
+                    _caveat(
+                        CAVEAT_ROWS_TRUNCATED,
+                        f"⚠️ ROWS TRUNCATED: {total:,} taxa are on this "
+                        f"list but only the first {_MAX_STRUCTURED_ROWS:,} "
+                        f"are in structuredContent. summary.total_count is "
+                        f"the real figure. Use a smaller region or pass "
+                        f"`query`.",
+                    )
+                )
+            counts = _category_counts(data[:_MAX_STRUCTURED_ROWS])
+            other = {k: v for k, v in counts.items() if k != "species"}
+            if other:
+                listed = ", ".join(
+                    f"{v:,} {k}" for k, v in sorted(other.items())
+                )
+                caveats.append(
+                    _caveat(
+                        CAVEAT_NON_SPECIES_TAXA,
+                        f"⚠️ NON-SPECIES TAXA: {total:,} rows, of which "
+                        f"{counts.get('species', 0):,} are full species; "
+                        f"the rest ({listed}) are not. Report "
+                        f"{counts.get('species', 0):,} as the species "
+                        f"count, not the row count. Filter on the "
+                        f"`category` field.",
+                    )
+                )
+
         if _text_was_clipped(body):
             caveats.append(
                 _caveat(
@@ -1918,6 +1997,27 @@ def _taxonomy_rows(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     ]
 
 
+_SPECIES_LIST_ROW_FIELDS = (
+    "comName",
+    "sciName",
+    "category",
+    "familyComName",
+    "familySciName",
+    "order",
+)
+
+
+def _category_counts(entries: List[Any]) -> Dict[str, int]:
+    """Entries per eBird taxonomic category; entries without one are
+    left out."""
+    counts: Dict[str, int] = {}
+    for entry in entries:
+        category = entry.get("category") if isinstance(entry, dict) else None
+        if isinstance(category, str) and category:
+            counts[category] = counts.get(category, 0) + 1
+    return counts
+
+
 def _build_structured(
     tool_name: str,
     data: Any,
@@ -2018,6 +2118,34 @@ def _build_structured(
         }
         return envelope
 
+    if tool_name == "get_species_list":
+        # A region's list runs to about 2,000 taxa at most, but no argument
+        # bounds it, so it takes the same cap as the other unbounded tools.
+        total = len(data)
+        rows = []
+        for entry in data[:_MAX_STRUCTURED_ROWS]:
+            if not isinstance(entry, dict):
+                continue
+            code = entry.get("speciesCode")
+            if not isinstance(code, str):
+                continue
+            row: Dict[str, Any] = {"speciesCode": code}
+            for field in _SPECIES_LIST_ROW_FIELDS:
+                value = entry.get(field)
+                row[field] = value if isinstance(value, str) else None
+            rows.append(row)
+        envelope["rows"] = rows
+        envelope["summary"] = {
+            "returned": len(rows),
+            # eBird returned the whole list, so the total is exact.
+            "total_count": total,
+            "truncated": total > len(rows),
+            "retrieved_at": retrieved_at,
+            "region_total": getattr(data, "region_total", total),
+            "categories": _category_counts(rows),
+        }
+        return envelope
+
     if tool_name == "get_taxonomy_forms":
         # Upstream returns a bare list of code strings.
         codes = [c for c in data if isinstance(c, str)]
@@ -2088,6 +2216,8 @@ def _format_body(
         return _format_taxonomy_forms(data)
     if tool_name == "find_region":
         return _format_regions(data, arguments)
+    if tool_name == "get_species_list":
+        return _format_species_list(data, arguments)
     return json.dumps(data, indent=2)
 
 
@@ -2961,6 +3091,130 @@ def _format_regions(matches: Any, arguments: Dict[str, Any]) -> str:
             f"{min(cap, total):,}.]"
         )
     return "\n".join(lines)
+
+
+def _species_list_place(region: str) -> str:
+    """'US-AK-020 (Anchorage Municipality, Alaska, United States)' when
+    the region list knows the code, else the bare code."""
+    index = regions.load_index()
+    known = index.by_code.get(region) if index is not None else None
+    return f"{region} ({known.full_name})" if known is not None else region
+
+
+_SPECIES_LIST_NOTE = (
+    "This is eBird's all-time list for the region. It includes introduced "
+    "and escaped birds and one-off vagrants, so a bird being listed does "
+    "not mean it is regular there, and it says nothing about when or how "
+    "often a bird was seen: use the observation tools for recent records."
+)
+
+
+def _format_species_list(entries: Any, arguments: Dict[str, Any]) -> str:
+    """Text for get_species_list: the whole list grouped by family, or a
+    table of `query` matches."""
+    region = str(arguments.get("regionCode") or "?")
+    query = arguments.get("query")
+    region_total = getattr(entries, "region_total", None)
+    named = getattr(entries, "named", True)
+    if not isinstance(entries, list):
+        entries = []
+    if region_total is None:
+        region_total = len(entries)
+    place = _species_list_place(region)
+
+    if region_total == 0:
+        return (
+            f"eBird lists no birds for '{region}'."
+            + _region_code_note(region)
+        )
+
+    if not entries:
+        out = (
+            f"None of the {region_total:,} taxa eBird lists for {place} "
+            f"match {query!r}."
+        )
+        known = taxonomy_matches(query) if named else None
+        if known:
+            out += (
+                " eBird does know the name (" + "; ".join(known) + "), so "
+                "this means no eBird record of it in this region — "
+                "which is absence of a record, not proof the bird never "
+                "occurs there."
+            )
+        elif known is not None:
+            out += (
+                " The text matches nothing in eBird's taxonomy either, so "
+                "check the spelling before reading this as an absence: "
+                "get_taxonomy(query=<name>) finds eBird's spelling."
+            )
+            suggestions = suggest_taxon_names(query)
+            if suggestions:
+                out += "\n\nDid you mean: " + "; ".join(suggestions) + "?"
+        else:
+            out += (
+                " Bird names are not available in this deployment, so "
+                "only a speciesCode can match."
+            )
+        return out
+
+    total = len(entries)
+    counts = _category_counts(entries)
+    species = counts.get("species", 0)
+    other = ", ".join(
+        f"{v:,} {k}" for k, v in sorted(counts.items()) if k != "species"
+    )
+    if not named:
+        tally = (
+            "names are not available in this deployment, so resolve a "
+            "code with get_taxonomy(query=<code>)"
+        )
+    elif other:
+        tally = (
+            f"{species:,} species, plus {other} that do not count toward "
+            f"a species total"
+        )
+    else:
+        tally = f"{species:,} species"
+
+    if query:
+        verb = "matches" if total == 1 else "match"
+        lines = [
+            f"{total:,} of the {region_total:,} taxa eBird lists for "
+            f"{place} {verb} {query!r}, best match first: {tally}. "
+            + _SPECIES_LIST_NOTE,
+            "",
+            "speciesCode | common name | scientific name | category",
+        ]
+        rows = [
+            " | ".join(
+                str(entry.get(field) or "?")
+                for field in ("speciesCode", "comName", "sciName", "category")
+            )
+            for entry in entries
+        ]
+        return "\n".join(lines) + "\n" + _join_with_size_cap(rows, sep="\n")
+
+    # The whole list, one line per family: a country runs to about 2,000
+    # taxa, and a line each would be mostly repeated family names.
+    families: Dict[str, List[str]] = {}
+    for entry in entries:
+        family = entry.get("familyComName") or "Family not known"
+        name = entry.get("comName")
+        code = entry.get("speciesCode") or "?"
+        families.setdefault(family, []).append(
+            f"{name} ({code})" if name else str(code)
+        )
+    head = (
+        f"eBird lists {total:,} taxa for {place}: {tally}. "
+        f"{_SPECIES_LIST_NOTE}\n\n"
+        f"Taxonomic order, by family, as common name (speciesCode). To "
+        f"check for one bird, pass `query` instead of reading the list."
+    )
+    blocks = [
+        f"{family} ({len(names)}): " + "; ".join(names)
+        for family, names in families.items()
+    ]
+    return head + "\n\n" + _join_with_size_cap(blocks, sep="\n")
 
 
 def _format_taxonomy_forms(forms: Any) -> str:
