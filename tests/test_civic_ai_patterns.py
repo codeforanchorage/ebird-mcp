@@ -415,9 +415,35 @@ class ObservationRenderingTests(_TimeFrozenTest):
         p = _make_plugin()
         text = await _run(
             p, "get_recent_observations", {"regionCode": "US-NY"},
-            _fake_obs(1, obs_reviewed=False),
+            _fake_obs(1, obs_reviewed=False, obs_valid=False),
         )
-        self.assertIn("Not yet reviewed", text)
+        self.assertIn("PROVISIONAL", text)
+        self.assertIn("may be a misidentification", text)
+
+    async def test_review_label_accepted_is_not_a_warning(self) -> None:
+        # valid + not reviewed is the ordinary record: it passed eBird's
+        # filters and never needed a reviewer. It must not read as suspect.
+        p = _make_plugin()
+        text = await _run(
+            p, "get_recent_observations", {"regionCode": "US-NY"},
+            _fake_obs(1, obs_reviewed=False, obs_valid=True),
+        )
+        self.assertIn("Review: Accepted", text)
+        self.assertNotIn("misidentification", text)
+        self.assertNotIn("PROVISIONAL", text)
+
+    async def test_compact_review_labels_distinguish_the_states(self) -> None:
+        p = _make_plugin()
+        accepted = await _run(
+            p, "get_recent_observations", {"regionCode": "US-NY"},
+            _fake_obs(25, obs_reviewed=False, obs_valid=True),
+        )
+        self.assertIn("| accepted |", accepted)
+        provisional = await _run(
+            p, "get_notable_observations", {"regionCode": "US-NY"},
+            _fake_obs(25, obs_reviewed=False, obs_valid=False),
+        )
+        self.assertIn("| PROVISIONAL |", provisional)
 
     async def test_review_label_rejected(self) -> None:
         p = _make_plugin()
@@ -445,13 +471,32 @@ class ObservationRenderingTests(_TimeFrozenTest):
         )
         self.assertIn("Observer: Jane Doe", text)
 
-    async def test_observer_anonymous_when_no_name(self) -> None:
+    async def test_no_observer_line_when_ebird_sent_no_names(self) -> None:
+        # Simple-detail rows carry no userDisplayName at all. Printing
+        # "anonymous" would claim the observers hid their names.
         p = _make_plugin(include_observer_name=True)
         text = await _run(
             p, "get_recent_observations", {"regionCode": "US-NY"},
             _fake_obs(1),  # no userDisplayName field
         )
-        self.assertIn("Observer: anonymous", text)
+        self.assertNotIn("Observer:", text)
+        self.assertNotIn("anonymous", text)
+
+    async def test_full_detail_fields_are_rendered(self) -> None:
+        p = _make_plugin()
+        obs = _fake_obs(1)
+        obs[0].update(
+            subnational2Name="Anchorage", subnational1Name="Alaska",
+            countryName="United States", hasRichMedia=True,
+            hasComments=False,
+        )
+        text = await _run(
+            p, "get_notable_observations",
+            {"regionCode": "US-AK", "detail": "full"}, obs,
+        )
+        self.assertIn("Region: Anchorage, Alaska, United States", text)
+        self.assertIn("photo or audio attached", text)
+        self.assertNotIn("observer comments", text)
 
 
 # ---- Compact table format for large results --------------------------------

@@ -382,7 +382,12 @@ class EBirdPlugin(MCPPlugin):
         detail = {
             "type": "string",
             "enum": ["simple", "full"],
-            "description": "Detail level. 'full' is unreliable in some regions; defaults to 'simple'.",
+            "description": (
+                "Detail level. 'full' adds, per observation, the county / "
+                "state / country names and codes, eBird's obsId, and whether "
+                "the record has photos or audio and observer comments. "
+                "Default: 'simple'."
+            ),
         }
 
         workflow = (
@@ -426,7 +431,6 @@ class EBirdPlugin(MCPPlugin):
                         "maxResults": max_results,
                         "includeProvisional": include_provisional,
                         "hotspot": hotspot,
-                        "detail": detail,
                     },
                     "required": ["regionCode"],
                 },
@@ -503,6 +507,7 @@ class EBirdPlugin(MCPPlugin):
                         "dist": dist,
                         "back": back,
                         "maxResults": max_results,
+                        "detail": detail,
                     },
                     "required": ["lat", "lng"],
                 },
@@ -659,6 +664,19 @@ class EBirdPlugin(MCPPlugin):
         detail = arguments.get("detail", "simple")
         if detail not in ("simple", "full"):
             detail = "simple"
+        if tool_name in _NOTABLE_TOOLS:
+            # The observer's display name exists only in full detail, so a
+            # deployment configured to show it has to ask for that.
+            if self.plugin_config.include_observer_name:
+                detail = "full"
+        elif detail == "full":
+            msg = (
+                "detail='full' is available only on get_notable_observations "
+                "and get_nearby_notable_observations; eBird has no "
+                "full-detail form of this endpoint. Omit `detail`."
+            )
+            logger.warning("Rejected %s arguments: %s", tool_name, msg)
+            return ToolResult(content=[], success=False, error_message=msg)
 
         try:
             data, url, params_sent = await self._dispatch(tool_name, arguments, detail)
@@ -755,7 +773,6 @@ class EBirdPlugin(MCPPlugin):
                 ),
                 include_provisional=arguments.get("includeProvisional"),
                 hotspot=arguments.get("hotspot"),
-                detail=detail,
             )
 
         if tool_name == "get_recent_observations_for_species":
@@ -802,6 +819,7 @@ class EBirdPlugin(MCPPlugin):
                 max_results=arguments.get(
                     "maxResults", self.plugin_config.default_max_results
                 ),
+                detail=detail,
             )
 
         if tool_name == "get_nearby_observations_for_species":
@@ -1508,6 +1526,20 @@ def _total_count(returned: int, cap: Any) -> Optional[int]:
     return returned
 
 
+_FULL_DETAIL_ROW_FIELDS = (
+    "subnational2Code",
+    "subnational2Name",
+    "subnational1Code",
+    "subnational1Name",
+    "countryCode",
+    "countryName",
+    "obsId",
+    "presenceNoted",
+    "hasRichMedia",
+    "hasComments",
+)
+
+
 def _observation_rows(
     observations: List[Dict[str, Any]],
     *,
@@ -1544,6 +1576,13 @@ def _observation_rows(
             "subId": obs.get("subId"),
             "distance_km": None,
         }
+        # detail=full extras, copied only when eBird sent them so a simple
+        # row is not padded with nulls. The observer's name fields
+        # (userDisplayName, firstName, lastName) are deliberately NOT
+        # copied: names stay out of the machine-readable channel.
+        for field in _FULL_DETAIL_ROW_FIELDS:
+            if field in obs:
+                row[field] = obs[field]
         if (
             query_lat is not None
             and query_lng is not None
@@ -1806,6 +1845,14 @@ def _format_observations(
     if not observations:
         return _empty_observation_body(tool_name, arguments, default_back)
 
+    # The name arrives only with detail=full (the notable tools). Where no
+    # row carries one there is nothing to show — and printing "anonymous"
+    # would claim the observers hid their names when eBird simply did not
+    # send them.
+    include_observer = include_observer and any(
+        obs.get("userDisplayName") for obs in observations
+    )
+
     query_lat = arguments.get("lat") if tool_name in _NEARBY_OBSERVATION_TOOLS else None
     query_lng = arguments.get("lng") if tool_name in _NEARBY_OBSERVATION_TOOLS else None
 
@@ -1925,8 +1972,29 @@ def _format_obs_block(
     if sub_id:
         lines.append(f"Checklist: https://ebird.org/checklist/{sub_id}")
 
+    region = ", ".join(
+        str(obs[field])
+        for field in ("subnational2Name", "subnational1Name", "countryName")
+        if obs.get(field)
+    )
+    if region:
+        lines.append(f"Region: {region}")
+
+    evidence = [
+        label
+        for field, label in (
+            ("hasRichMedia", "photo or audio attached"),
+            ("hasComments", "observer comments"),
+        )
+        if obs.get(field) is True
+    ]
+    if evidence:
+        lines.append(
+            "Evidence on the checklist: " + ", ".join(evidence)
+        )
+
     if include_observer:
-        name = obs.get("userDisplayName") or "anonymous"
+        name = obs.get("userDisplayName") or "not provided"
         lines.append(f"Observer: {name}")
 
     flag = _taxonomy_flag_for(com)
@@ -1937,12 +2005,23 @@ def _format_obs_block(
 
 
 def _review_label(obs: Dict[str, Any]) -> str:
-    """Translate obsReviewed / obsValid into a user-facing label.
+    """Translate obsValid / obsReviewed into a user-facing label.
 
-    Most eBird observations have obsReviewed=False (auto-passed without
-    explicit review). Notable / rare-bird records are more likely to have
-    obsReviewed=True. obsValid=False on a reviewed record means a reviewer
-    rejected it — typically a misidentification.
+    The two flags make four states, and the common one must not read as a
+    warning:
+
+    - valid, not reviewed — the ordinary record. It passed eBird's regional
+      filters and never needed a reviewer. Most observations are this.
+    - valid, reviewed — a reviewer looked and confirmed it.
+    - NOT valid, not reviewed — PROVISIONAL: the filter flagged it (rare,
+      out of season, high count) and no reviewer has ruled yet. This is the
+      one that may be a misidentification. The notable tools return these;
+      the others do only with includeProvisional=true.
+    - not valid, reviewed — a reviewer rejected it.
+
+    eBird's API reference does not define the fields; this reading comes
+    from live responses and the includeProvisional parameter ("observations
+    which have not yet been reviewed").
     """
     reviewed = obs.get("obsReviewed")
     valid = obs.get("obsValid")
@@ -1950,8 +2029,13 @@ def _review_label(obs: Dict[str, Any]) -> str:
         return "✓ Reviewer-confirmed"
     if reviewed is True and valid is False:
         return "✗ Rejected by reviewer"
-    if reviewed is False:
-        return "⏳ Not yet reviewed (may be a misidentification)"
+    if reviewed is False and valid is True:
+        return "Accepted (passed eBird's filters; no review needed)"
+    if reviewed is False and valid is False:
+        return (
+            "⏳ PROVISIONAL — flagged, awaiting review (may be a "
+            "misidentification)"
+        )
     return "Review status unknown"
 
 
@@ -2035,8 +2119,10 @@ def _review_label_compact(obs: Dict[str, Any]) -> str:
         return "confirmed"
     if reviewed is True and valid is False:
         return "REJECTED"
-    if reviewed is False:
-        return "unreviewed"
+    if reviewed is False and valid is True:
+        return "accepted"
+    if reviewed is False and valid is False:
+        return "PROVISIONAL"
     return "?"
 
 
@@ -2101,7 +2187,7 @@ def _format_observations_compact(
         cells.append(_review_label_compact(obs))
         cells.append(obs.get("subId") or "?")
         if include_observer:
-            cells.append(obs.get("userDisplayName") or "anonymous")
+            cells.append(obs.get("userDisplayName") or "not provided")
 
         rows.append(" | ".join(_table_cell(c) for c in cells))
 
@@ -2109,7 +2195,9 @@ def _format_observations_compact(
         f"{len(observations)} observations — compact table, one record per "
         f"line. Checklist column: append the ID to "
         f"https://ebird.org/checklist/ for the full checklist. Review "
-        f"column: 'unreviewed' records may be misidentifications; 'REJECTED' "
+        f"column: 'accepted' passed eBird's filters without needing review; "
+        f"'confirmed' was checked by a reviewer; 'PROVISIONAL' is flagged "
+        f"and awaiting review (may be a misidentification); 'REJECTED' "
         f"means a reviewer rejected the record."
     ]
     if any_taxonomy_flag:

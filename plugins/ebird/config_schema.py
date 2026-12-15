@@ -54,7 +54,11 @@ class EBirdPluginConfig(BaseModel):
             "If true, include the observer's display name in formatted observations. "
             "eBird already shows opted-in display names publicly; we default to false "
             "because the LLM can aggregate per-observer queries more easily than a "
-            "browser can. Set to true to match eBird.org's UI."
+            "browser can. Set to true to match eBird.org's UI. eBird sends "
+            "the name only with detail=full, which exists only on the two "
+            "notable tools: they then always request full detail, and the "
+            "other tools show no observer. Names appear in the text only, "
+            "never in structuredContent."
         ),
     )
 

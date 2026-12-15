@@ -233,15 +233,73 @@ _OBSERVATION_ROW = {
         "obsValid": {
             "type": ["boolean", "null"],
             "description": (
-                "False on a reviewed record means a reviewer REJECTED it, "
-                "typically as a misidentification."
+                "Whether eBird currently accepts the record. Read it WITH "
+                "obsReviewed: false + obsReviewed false is PROVISIONAL — "
+                "flagged by eBird's filters (rare, out of season, high "
+                "count) and awaiting review, so it may be a "
+                "misidentification; false + obsReviewed true means a "
+                "reviewer REJECTED it."
             ),
         },
         "obsReviewed": {
             "type": ["boolean", "null"],
             "description": (
-                "False means auto-passed without explicit review, which is "
-                "the common case — not a quality signal on its own."
+                "Whether a human reviewer has ruled on the record. False "
+                "with obsValid true is the common case — it passed the "
+                "filters and needed no review — and is not a quality "
+                "signal. False with obsValid false is provisional (see "
+                "obsValid)."
+            ),
+        },
+        # detail=full only (the notable tools). Absent, not null, on a
+        # simple-detail row.
+        "subnational2Code": {
+            "type": ["string", "null"],
+            "description": "County-level region code. detail=full only.",
+        },
+        "subnational2Name": {
+            "type": ["string", "null"],
+            "description": "County-level region name. detail=full only.",
+        },
+        "subnational1Code": {
+            "type": ["string", "null"],
+            "description": "State/province region code. detail=full only.",
+        },
+        "subnational1Name": {
+            "type": ["string", "null"],
+            "description": "State/province name. detail=full only.",
+        },
+        "countryCode": {
+            "type": ["string", "null"],
+            "description": "Country code. detail=full only.",
+        },
+        "countryName": {
+            "type": ["string", "null"],
+            "description": "Country name. detail=full only.",
+        },
+        "obsId": {
+            "type": ["string", "null"],
+            "description": "eBird's observation ID. detail=full only.",
+        },
+        "presenceNoted": {
+            "type": ["boolean", "null"],
+            "description": (
+                "True when the observer recorded presence without a count "
+                "(eBird's 'X'). detail=full only."
+            ),
+        },
+        "hasRichMedia": {
+            "type": ["boolean", "null"],
+            "description": (
+                "True when a photo or audio is attached on the checklist. "
+                "detail=full only."
+            ),
+        },
+        "hasComments": {
+            "type": ["boolean", "null"],
+            "description": (
+                "True when the observer left comments on the record. "
+                "detail=full only."
             ),
         },
         "subId": {

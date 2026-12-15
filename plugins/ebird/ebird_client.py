@@ -245,6 +245,12 @@ def suggest_taxon_names(query: str, limit: int = 5) -> List[str]:
     return [e["comName"] for e in found[:limit] if e.get("comName")]
 
 
+def _detail_param(detail: str) -> Optional[str]:
+    """`detail` as sent upstream: 'full', or nothing — simple is eBird's
+    default, and leaving it out keeps the echoed query minimal."""
+    return "full" if detail == "full" else None
+
+
 # A response envelope from the eBird API. Carrying the URL and params alongside
 # the data lets the plugin attach provenance without reconstructing the request.
 ApiResponse = Tuple[Any, str, Dict[str, Any]]
@@ -312,17 +318,12 @@ class EBirdClient:
         max_results: Optional[int] = None,
         include_provisional: Optional[bool] = None,
         hotspot: Optional[bool] = None,
-        detail: str = "simple",
     ) -> ApiResponse:
-        # The /detailed endpoint returns 400 in several regions; the reference
-        # JS server falls back to simple. Mirror that behavior.
-        endpoint = (
-            f"/data/obs/{region_code}/recent/detailed"
-            if detail == "full"
-            else f"/data/obs/{region_code}/recent"
-        )
+        # No `detail` here: eBird offers it on the two notable endpoints
+        # only. (A "/recent/detailed" path is read as speciesCode
+        # "detailed" and answers 400.)
         return await self._get(
-            endpoint,
+            f"/data/obs/{region_code}/recent",
             params={
                 "back": back,
                 "maxResults": max_results,
@@ -358,13 +359,14 @@ class EBirdClient:
         max_results: Optional[int] = None,
         detail: str = "simple",
     ) -> ApiResponse:
-        endpoint = (
-            f"/data/obs/{region_code}/recent/notable/detailed"
-            if detail == "full"
-            else f"/data/obs/{region_code}/recent/notable"
-        )
+        # `detail` is a QUERY parameter (?detail=full), not a path segment.
         return await self._get(
-            endpoint, params={"back": back, "maxResults": max_results}
+            f"/data/obs/{region_code}/recent/notable",
+            params={
+                "back": back,
+                "maxResults": max_results,
+                "detail": _detail_param(detail),
+            },
         )
 
     async def get_nearby_observations(
@@ -397,6 +399,7 @@ class EBirdClient:
         dist: Optional[int] = None,
         back: Optional[int] = None,
         max_results: Optional[int] = None,
+        detail: str = "simple",
     ) -> ApiResponse:
         return await self._get(
             "/data/obs/geo/recent/notable",
@@ -406,6 +409,7 @@ class EBirdClient:
                 "dist": dist,
                 "back": back,
                 "maxResults": max_results,
+                "detail": _detail_param(detail),
             },
         )
 
