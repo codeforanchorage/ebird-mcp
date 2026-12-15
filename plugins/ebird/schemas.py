@@ -554,3 +554,59 @@ TAXONOMY_FORMS_SCHEMA = _envelope(
     },
     summary=_summary(),
 )
+
+
+# ---- Region rows ----------------------------------------------------------
+
+_REGION_ROW = {
+    "type": "object",
+    "properties": {
+        "code": {
+            "type": "string",
+            "description": (
+                "The eBird region code: pass it as regionCode to the "
+                "observation and hotspot tools."
+            ),
+        },
+        "name": {
+            "type": "string",
+            "description": "The region's own name, as eBird spells it.",
+        },
+        "fullName": {
+            "type": "string",
+            "description": (
+                "The name followed by the regions containing it, e.g. "
+                "'Anchorage Municipality, Alaska, United States'. Use it "
+                "to tell same-named regions apart."
+            ),
+        },
+        "type": {
+            "type": "string",
+            "description": (
+                "'country', 'subnational1' (state / province) or "
+                "'subnational2' (county or equivalent)."
+            ),
+        },
+        "parent": {
+            "type": ["string", "null"],
+            "description": (
+                "Code of the region directly containing this one; null "
+                "for a country."
+            ),
+        },
+    },
+}
+
+REGIONS_SCHEMA = _envelope(
+    rows={
+        "type": "array",
+        "description": (
+            "Regions matching the search, best match first; or, when no "
+            "`query` was given, the regions inside `parent`, by name. "
+            "Capped at maxResults: check summary.truncated and "
+            "summary.total_count rather than assuming completeness."
+        ),
+        "items": _REGION_ROW,
+    },
+    summary=_summary(),
+)

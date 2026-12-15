@@ -41,9 +41,12 @@ from core.interfaces import (
     ToolResult,
 )
 from plugins.ebird.config_schema import EBirdPluginConfig
+from plugins.ebird import regions
 from plugins.ebird.ebird_client import (
     EBirdClient,
     QuotaExhausted,
+    RegionListUnavailable,
+    UnknownParentRegion,
     suggest_taxon_names,
 )
 from plugins.ebird.schemas import (
@@ -64,6 +67,7 @@ from plugins.ebird.schemas import (
     CAVEAT_WINDOW_STALENESS,
     HOTSPOTS_SCHEMA,
     OBSERVATIONS_SCHEMA,
+    REGIONS_SCHEMA,
     TAXONOMY_FORMS_SCHEMA,
     TAXONOMY_SCHEMA,
 )
@@ -81,6 +85,10 @@ _LOCID_RE = re.compile(r"L\d+")
 # ('bird-o1'). No dot or slash, so the value stays a single path segment.
 _SPECIES_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 _LOCALE_RE = re.compile(r"[a-z]{2}(_[A-Z]{2})?")
+# A country or subnational1 code: what find_region's `parent` may be.
+_PARENT_REGION_RE = re.compile(r"[A-Z]{2}(-[A-Z0-9]+)?")
+_REGION_SEARCH_TEXT_LIMIT = 25
+_REGION_SEARCH_DEFAULT_ROWS = 50
 # get_taxonomy `query`: a bird name or code. Never reaches a URL.
 _MAX_QUERY_CHARS = 100
 # Matches rendered in the text for a `query` search (structuredContent has
@@ -213,6 +221,7 @@ TOOL_TITLES = {
     "get_nearby_hotspots": "Nearby Hotspots",
     "get_taxonomy": "Taxonomy Lookup",
     "get_taxonomy_forms": "Taxonomy Forms",
+    "find_region": "Region Lookup",
 }
 
 
@@ -231,6 +240,7 @@ TOOL_OUTPUT_SCHEMAS = {
     "get_nearby_hotspots": HOTSPOTS_SCHEMA,
     "get_taxonomy": TAXONOMY_SCHEMA,
     "get_taxonomy_forms": TAXONOMY_FORMS_SCHEMA,
+    "find_region": REGIONS_SCHEMA,
 }
 
 
@@ -303,9 +313,11 @@ class EBirdPlugin(MCPPlugin):
             "get_taxonomy(query='american robin') — search by common name, "
             "scientific name or banding code (get_taxonomy_forms lists a "
             "species' subspecies/forms).\n"
-            "2. Resolve the place: use standard eBird region codes (US, US-AK, "
-            "US-AK-020) or find hotspot L-codes with get_hotspots / "
-            "get_nearby_hotspots; L-codes work anywhere a regionCode is accepted.\n"
+            "2. Resolve the place: get the eBird region code (US, US-AK, "
+            "US-AK-020) with find_region(query='kenai peninsula') — a guessed "
+            "code that does not exist returns an empty result, not an error. "
+            "Find hotspot L-codes with get_hotspots / get_nearby_hotspots; "
+            "L-codes work anywhere a regionCode is accepted.\n"
             "3. Query observations with the region/species/nearby tools.\n\n"
             "Data caveats that apply to every tool:\n"
             "- eBird is opt-in observation logging, not a systematic survey. Zero "
@@ -325,7 +337,10 @@ class EBirdPlugin(MCPPlugin):
             "description": (
                 "eBird region or location code: country (US), subnational1 (US-NY), "
                 "subnational2 (US-NY-109), or hotspot location ID (e.g. L99381). "
-                "Use get_hotspots / get_nearby_hotspots first to discover valid "
+                "Look a region code up with find_region(query=<place name>) "
+                "rather than guessing: eBird answers an unknown code with an "
+                "empty result, not an error. Use get_hotspots / "
+                "get_nearby_hotspots first to discover valid "
                 "L-codes — do not invent location IDs."
             ),
         }
@@ -640,6 +655,68 @@ class EBirdPlugin(MCPPlugin):
                     "required": ["speciesCode"],
                 },
             ),
+            ToolDefinition(
+                name="find_region",
+                description=(
+                    "Find the eBird region code for a place, or check a code "
+                    "you already have. Pass `query` with a place name "
+                    "(query='kenai peninsula', 'yukon', 'cook il', 'alaska') "
+                    "or a code (query='US-AK-020'); matches come back "
+                    "best-first with the code to use as regionCode. Covers "
+                    "countries, states / provinces (subnational1) and "
+                    "counties (subnational2) worldwide — not cities, parks "
+                    "or hotspots (use get_nearby_hotspots for those). With "
+                    "`parent` and no `query` it lists the regions inside "
+                    "one, e.g. parent='US-AK' for Alaska's boroughs. Served "
+                    "from a list bundled with this server; costs no eBird "
+                    "call. Use this instead of guessing a regionCode: eBird "
+                    "answers an unknown code with an empty result that "
+                    "looks like a place with no birds reported."
+                ),
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": (
+                                "A place name, part of one, or a region code. Case, "
+                                "accents and punctuation are ignored. Every word "
+                                "must match the region's name or the name or code "
+                                "of a region containing it ('anchorage alaska', "
+                                "'cook il'). Required unless `parent` is given."
+                            ),
+                            "maxLength": _MAX_QUERY_CHARS,
+                        },
+                        "parent": {
+                            "type": "string",
+                            "description": (
+                                "Search only inside this region: a country code "
+                                "(US) or a state / province code (US-AK). With no "
+                                "`query`, lists the regions directly inside it."
+                            ),
+                        },
+                        "type": {
+                            "type": "string",
+                            "enum": list(regions.REGION_TYPES),
+                            "description": (
+                                "Keep one level: 'country', 'subnational1' (state "
+                                "/ province) or 'subnational2' (county or "
+                                "equivalent). Default: all levels."
+                            ),
+                        },
+                        "maxResults": {
+                            "type": "integer",
+                            "description": (
+                                "Maximum regions to return (1-"
+                                f"{_MAX_RESULTS_CEILING}). Default: "
+                                f"{_REGION_SEARCH_DEFAULT_ROWS}."
+                            ),
+                            "minimum": 1,
+                            "maximum": _MAX_RESULTS_CEILING,
+                        },
+                    },
+                },
+            ),
         ]
 
         # Attach display titles and output schemas. Done here rather than
@@ -699,6 +776,14 @@ class EBirdPlugin(MCPPlugin):
         except QuotaExhausted as e:
             # Soft-gate trip — friendly message, no stack trace in logs.
             logger.warning("Daily upstream quota soft-gate triggered: %s", e)
+            return ToolResult(content=[], success=False, error_message=str(e))
+        except UnknownParentRegion as e:
+            msg = _unknown_parent_message(str(e))
+            logger.warning("Rejected %s arguments: %s", tool_name, msg)
+            return ToolResult(content=[], success=False, error_message=msg)
+        except RegionListUnavailable as e:
+            # A packaging fault, not a caller mistake: ERROR, so it is seen.
+            logger.error("%s (in %s)", e, tool_name)
             return ToolResult(content=[], success=False, error_message=str(e))
         except httpx.HTTPStatusError as e:
             msg = _http_error_message(e)
@@ -874,6 +959,21 @@ class EBirdPlugin(MCPPlugin):
                 species_code=_require(arguments, "speciesCode"),
             )
 
+        if tool_name == "find_region":
+            query = arguments.get("query")
+            parent = arguments.get("parent")
+            region_type = arguments.get("type")
+            if not query and not parent and region_type != "country":
+                raise ToolInputError(
+                    "find_region needs `query` (a place name or region "
+                    "code, e.g. query='kenai peninsula') or `parent` (a "
+                    "region code whose sub-regions to list, e.g. "
+                    "parent='US-AK')."
+                )
+            return await client.find_regions(
+                query=query, parent=parent, region_type=region_type
+            )
+
         raise _UnknownTool(tool_name)
 
 
@@ -951,6 +1051,27 @@ def _http_error_message(exc: httpx.HTTPStatusError) -> str:
     else:
         hint = ""
     return f"{head} {hint}".strip()
+
+
+def _unknown_parent_message(parent: str) -> str:
+    """Tool error for a find_region `parent` that is not a region code."""
+    msg = (
+        f"Unknown parent region: {parent!r} is not an eBird country or "
+        f"state / province code."
+    )
+    index = regions.load_index()
+    country = parent.split("-")[0]
+    if index is not None and "-" in parent and country in index.by_code:
+        msg += (
+            f" {country} is {index.by_code[country].name}: list its "
+            f"regions with find_region(parent='{country}')."
+        )
+    else:
+        msg += (
+            " Find the code first with find_region(query=<country or "
+            "state name>)."
+        )
+    return msg
 
 
 def _require(args: Dict[str, Any], key: str) -> Any:
@@ -1035,12 +1156,12 @@ def _clamp_and_validate(args: Dict[str, Any]) -> Dict[str, Any]:
         v = out["query"]
         if not isinstance(v, str):
             raise ToolInputError(
-                f"Invalid query: {v!r}. Expected text, e.g. 'american robin'."
+                f"Invalid query: {v!r}. Expected text: a name or a code."
             )
         v = v.strip()
         if len(v) > _MAX_QUERY_CHARS:
             raise ToolInputError(
-                f"Invalid query: {len(v)} characters. Use a bird name or "
+                f"Invalid query: {len(v)} characters. Use a name or "
                 f"code of at most {_MAX_QUERY_CHARS} characters."
             )
         if v:
@@ -1048,6 +1169,25 @@ def _clamp_and_validate(args: Dict[str, Any]) -> Dict[str, Any]:
         else:
             # Blank means "no search", the same as omitting it.
             del out["query"]
+
+    if "parent" in out:
+        v = out["parent"]
+        # Upper-cased rather than rejected: 'us-ak' can only mean US-AK.
+        v = v.strip().upper() if isinstance(v, str) else v
+        if not isinstance(v, str) or not _PARENT_REGION_RE.fullmatch(v):
+            raise ToolInputError(
+                f"Invalid parent: {out['parent']!r}. Expected a country "
+                f"code ('US') or a state / province code ('US-AK')."
+            )
+        out["parent"] = v
+
+    if "type" in out:
+        v = out["type"]
+        if not isinstance(v, str) or v not in regions.REGION_TYPES:
+            raise ToolInputError(
+                f"Invalid type: {v!r}. Allowed: "
+                f"{list(regions.REGION_TYPES)}."
+            )
 
     if out.get("back") is not None:
         out["back"] = _clamp_int(out["back"], 1, 30, "back")
@@ -1401,6 +1541,22 @@ def _build_caveats(
                         f"could not resolve to one species — do not count "
                         f"them toward a species total. Filter on the `category` "
                         f"field.",
+                    )
+                )
+
+        if tool_name == "find_region" and isinstance(data, list):
+            total = len(data)
+            cap = arguments.get("maxResults", _REGION_SEARCH_DEFAULT_ROWS)
+            if total > cap:
+                caveats.append(
+                    _caveat(
+                        CAVEAT_ROWS_TRUNCATED,
+                        f"⚠️ ROWS TRUNCATED: {total:,} regions match but "
+                        f"only the first {cap:,} are returned. "
+                        f"summary.total_count is the real figure. Narrow "
+                        f"the search with a longer `query`, `parent` or "
+                        f"`type`, or raise maxResults (up to "
+                        f"{_MAX_RESULTS_CEILING}).",
                     )
                 )
 
@@ -1847,6 +2003,21 @@ def _build_structured(
         }
         return envelope
 
+    if tool_name == "find_region":
+        # The list is local, so the total is exact even when maxResults
+        # holds rows back.
+        total = len(data)
+        cap = arguments.get("maxResults", _REGION_SEARCH_DEFAULT_ROWS)
+        rows = [dict(r) for r in data[:cap] if isinstance(r, dict)]
+        envelope["rows"] = rows
+        envelope["summary"] = {
+            "returned": len(rows),
+            "total_count": total,
+            "truncated": total > len(rows),
+            "retrieved_at": retrieved_at,
+        }
+        return envelope
+
     if tool_name == "get_taxonomy_forms":
         # Upstream returns a bare list of code strings.
         codes = [c for c in data if isinstance(c, str)]
@@ -1915,6 +2086,8 @@ def _format_body(
         return _format_taxonomy(data)
     if tool_name == "get_taxonomy_forms":
         return _format_taxonomy_forms(data)
+    if tool_name == "find_region":
+        return _format_regions(data, arguments)
     return json.dumps(data, indent=2)
 
 
@@ -2330,6 +2503,40 @@ def _narrowing_filters(arguments: Dict[str, Any]) -> List[str]:
     return applied
 
 
+def _region_code_note(region: str) -> str:
+    """What an empty result says about the regionCode itself.
+
+    eBird answers an unrecognised region code with an empty list, not an
+    error, so a mistyped code is indistinguishable from a quiet region —
+    unless the bundled region list can tell them apart."""
+    generic = (
+        f" Also check the code itself: eBird returns this same empty "
+        f"result for a regionCode it does not recognise, so a mistyped "
+        f"'{region}' looks identical to a region with no reports. "
+        f"Confirm it with find_region(query='{region}')."
+    )
+    if _LOCID_RE.fullmatch(region):
+        return (
+            " Also check the location ID: eBird returns this same empty "
+            "result for an L-code it does not recognise. Hotspot IDs "
+            "come from get_hotspots / get_nearby_hotspots."
+        )
+    index = regions.load_index()
+    if index is None:
+        return generic
+    known = index.by_code.get(region)
+    if known is not None:
+        return (
+            f" The code is valid: '{region}' is {known.full_name}."
+        )
+    return (
+        f"\n\n⚠️ '{region}' is NOT in eBird's region list, so this empty "
+        f"result most likely means the code is wrong, not that the place "
+        f"is quiet. Find the right code with find_region(query=<place "
+        f"name>)."
+    )
+
+
 def _empty_observation_body(
     tool_name: str,
     arguments: Dict[str, Any],
@@ -2377,13 +2584,7 @@ def _empty_observation_body(
     where = f"in '{region}'" if region else "near the query point"
     # eBird answers an unrecognised region code with an empty list, not an
     # error, so a mistyped code is indistinguishable from a quiet region.
-    region_note = (
-        f" Also check the code itself: eBird returns this same empty "
-        f"result for a regionCode it does not recognise, so a mistyped "
-        f"'{region}' looks identical to a region with no reports."
-        if region
-        else ""
-    )
+    region_note = _region_code_note(region) if region else ""
     return (
         f"No eBird observations reported {where} during {window}.\n\n"
         f"⚠️ ABSENCE-OF-EVIDENCE: this almost always means low or no birding "
@@ -2675,6 +2876,89 @@ def _format_taxonomy_search(
         lines.append(
             f"\n[Showing {len(shown)} of {total} matches — add a word to "
             f"the query to narrow it. structuredContent has the rest.]"
+        )
+    return "\n".join(lines)
+
+
+def _format_regions(matches: Any, arguments: Dict[str, Any]) -> str:
+    """Text for find_region: one line per region, best match first."""
+    query = arguments.get("query")
+    parent = arguments.get("parent")
+    region_type = arguments.get("type")
+    if not isinstance(matches, list):
+        matches = []
+    scope = ""
+    if parent:
+        scope += f" inside {parent}"
+    if region_type:
+        scope += f" of type {region_type}"
+
+    if not matches:
+        if not query:
+            return (
+                f"No eBird regions{scope}. A county-level code has no "
+                f"regions inside it, and some countries have no "
+                f"subnational2 level."
+            )
+        if _LOCID_RE.fullmatch(query.upper()):
+            return (
+                f"{query!r} looks like a hotspot location ID, not a region "
+                f"code. Hotspots are not in the region list: find them with "
+                f"get_hotspots or get_nearby_hotspots. An L-code can be "
+                f"passed as regionCode as it is."
+            )
+        out = (
+            f"No eBird regions{scope} match {query!r}. eBird regions are "
+            f"countries, states / provinces and counties: a city, park or "
+            f"lake is not one, so search for the county or state it is in, "
+            f"or use get_nearby_hotspots with coordinates."
+        )
+        if _REGION_RE.fullmatch(query.upper()) and "-" in query:
+            out = (
+                f"{query.upper()!r} is not an eBird region code. Do not "
+                f"pass it as regionCode: eBird would return an empty "
+                f"result, not an error."
+            )
+        index = regions.load_index()
+        if index is not None:
+            suggestions = regions.suggest_region_names(
+                index, query, parent, region_type
+            )
+            if suggestions:
+                out += "\n\nDid you mean: " + "; ".join(
+                    f"{r.full_name} ({r.code})" for r in suggestions
+                ) + "?"
+        return out
+
+    total = len(matches)
+    cap = arguments.get("maxResults", _REGION_SEARCH_DEFAULT_ROWS)
+    shown = matches[:min(cap, _REGION_SEARCH_TEXT_LIMIT)]
+    if query:
+        noun = "region matches" if total == 1 else "regions match"
+        head = (
+            f"{total:,} eBird {noun} {query!r}{scope}, best match first."
+        )
+    else:
+        noun = "region" if total == 1 else "regions"
+        head = f"{total:,} eBird {noun}{scope}, by name."
+    lines = [
+        head + " Pass the code (first column) as regionCode.",
+        "",
+        "code | name | type | inside",
+    ]
+    for row in shown:
+        full = str(row.get("fullName") or "")
+        name = str(row.get("name") or "?")
+        inside = full[len(name):].lstrip(", ") if full.startswith(name) else ""
+        lines.append(
+            f"{row.get('code') or '?'} | {name} | "
+            f"{row.get('type') or '?'} | {inside or '-'}"
+        )
+    if total > len(shown):
+        lines.append(
+            f"\n[Showing {len(shown)} of {total:,} — narrow with a longer "
+            f"query, `parent` or `type`. structuredContent has the first "
+            f"{min(cap, total):,}.]"
         )
     return "\n".join(lines)
 

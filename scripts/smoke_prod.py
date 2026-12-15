@@ -23,7 +23,7 @@ chained into the next tool the way the server's own instructions say.
 REQUEST BUDGET
 --------------
 Prod sits behind a WAF rate rule of 50 requests per 5 minutes per IP,
-aggregated on (IP, Host). This script makes ~32 requests and paces them,
+aggregated on (IP, Host). This script makes ~34 requests and paces them,
 so a single run is comfortable but two back-to-back runs inside five
 minutes WILL trip it -- a burst of 403s means the WAF, not a regression.
 It also spends ~7 calls against the eBird daily quota (1000/day); the
@@ -152,7 +152,7 @@ except Exception as e:
 # tools/list: names, titles, schemas.
 try:
     tools = rpc("tools/list")["result"]["tools"]
-    check("tools/list returns the full tool surface", len(tools) == 10, f"{len(tools)} tools")
+    check("tools/list returns the full tool surface", len(tools) == 11, f"{len(tools)} tools")
     check("every tool name is plugin-prefixed",
           all(t["name"].startswith("ebird__") for t in tools))
     untitled = [t["name"] for t in tools if not t.get("title")]
@@ -347,6 +347,21 @@ try:
 except Exception as e:
     check("taxonomy query", False, repr(e))
 
+# Region lookup is how a caller gets a real regionCode instead of a guess
+# (eBird answers an unknown code with an empty list). Served from the
+# region list bundled in the package: no quota, and it proves the file
+# shipped.
+try:
+    r = call_tool("find_region", {"query": "anchorage"})
+    payload = structured(r)
+    rows = payload["rows"] if payload else []
+    check("find_region resolves a place name to its region code",
+          bool(rows) and rows[0].get("code") == "US-AK-020"
+          and rows[0].get("parent") == "US-AK",
+          f"first row: {rows[0] if rows else None}")
+except Exception as e:
+    check("find_region", False, repr(e))
+
 # The chaining capability the server's own instructions describe:
 # a code taken from real data feeds the next tool.
 if first_species:
@@ -385,7 +400,7 @@ MODERN_META = {
     "io.modelcontextprotocol/clientCapabilities": {},
 }
 SERVER_NAME = "eBird MCP"
-TOOL_COUNT = 10
+TOOL_COUNT = 11
 
 
 def modern(method, params=None, rid=None, name=None, version=MODERN):

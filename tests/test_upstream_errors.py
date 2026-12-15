@@ -85,7 +85,8 @@ class HttpErrorMessageTests(unittest.TestCase):
 
 class UnknownRegionTests(unittest.IsolatedAsyncioTestCase):
     """eBird answers an unrecognised regionCode with 200 and an empty
-    list, so the empty body has to say a typo looks the same."""
+    list, so the empty body has to say the code is not a real one.
+    (tests/test_region_lookup.py covers the other cases.)"""
 
     async def test_empty_region_result_mentions_the_code(self) -> None:
         plugin = EBirdPlugin({"enabled": True, "api_key": "test-key"})
@@ -101,7 +102,7 @@ class UnknownRegionTests(unittest.IsolatedAsyncioTestCase):
             "get_recent_observations", {"regionCode": "US-ZZ"}
         )
         text = result.content[0]["text"]
-        self.assertIn("does not recognise", text)
+        self.assertIn("NOT in eBird's region list", text)
         self.assertIn("US-ZZ", text)
 
 

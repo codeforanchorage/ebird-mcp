@@ -20,6 +20,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
+from plugins.ebird import regions
+
 logger = logging.getLogger(__name__)
 
 
@@ -250,6 +252,14 @@ def _detail_param(detail: str) -> Optional[str]:
     """`detail` as sent upstream: 'full', or nothing — simple is eBird's
     default, and leaving it out keeps the echoed query minimal."""
     return "full" if detail == "full" else None
+
+
+class RegionListUnavailable(Exception):
+    """The bundled region list is missing or unreadable."""
+
+
+class UnknownParentRegion(Exception):
+    """find_regions was given a `parent` that is not a region code."""
 
 
 # A response envelope from the eBird API. Carrying the URL and params alongside
@@ -544,6 +554,41 @@ class EBirdClient:
             data = search_taxonomy(data, query)
             sent = {**sent, "query": query}
         return data, url, sent
+
+    # ---- Regions ----------------------------------------------------------
+
+    async def find_regions(
+        self,
+        query: Optional[str] = None,
+        parent: Optional[str] = None,
+        region_type: Optional[str] = None,
+    ) -> ApiResponse:
+        """Region codes by name, from the bundled region list.
+
+        Never calls eBird: the list is a committed file (see regions.py),
+        so the URL returned is where the data came from, not a request
+        made now. Raises RegionListUnavailable if the file cannot be read.
+        """
+        index = regions.load_index()
+        if index is None:
+            raise RegionListUnavailable(
+                "The eBird region list is not available in this "
+                "deployment, so region codes cannot be looked up here. "
+                "eBird region codes are ISO country codes (US), then "
+                "state or province (US-AK), then county (US-AK-020)."
+            )
+        if parent and parent not in index.by_code:
+            raise UnknownParentRegion(parent)
+        found = regions.search_regions(index, query, parent, region_type)
+        sent: Dict[str, Any] = {"source": "bundled region list"}
+        if query:
+            sent["query"] = query
+        if parent:
+            sent["parent"] = parent
+        if region_type:
+            sent["type"] = region_type
+        url = f"{self.base_url}/ref/region/list"
+        return [regions.region_row(r) for r in found], url, sent
 
     async def get_taxonomy_forms(self, species_code: str) -> ApiResponse:
         # eBird's endpoint is /ref/taxon/forms — NOT /ref/taxonomy/forms
