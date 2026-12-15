@@ -1,0 +1,4 @@
+# Terraform hashes file contents (the saved CloudWatch queries in
+# usage_metrics.tf), so a CRLF checkout shows up as a plan diff.
+*.tf     text eol=lf
+*.tfvars text eol=lf

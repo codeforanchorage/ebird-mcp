@@ -11,27 +11,28 @@ lambda_memory = 512
 # timeout so the Lambda self-terminates before the gateway gives up.
 lambda_timeout = 28
 
-# Viral-ready capacity, bounded by the stage throttle.
+# Capacity sized to measured traffic, not to a viral spike.
 #
-# Concurrent Lambdas. 50 × ~1.5s avg = ~30 rps theoretical sustained, which
-# matches the API Gateway rate cap below. Default account limit is 1000
-# unreserved concurrent executions, so this leaves plenty for other workloads.
-lambda_reserved_concurrency = 50
+# Concurrent Lambdas. Over the 14 days to 2026-12-14 prod never ran more than
+# 2 at once and was never throttled; 10 leaves five times that, and at
+# ~1.5s per call is ~6 rps, just above the stage throttle below.
+lambda_reserved_concurrency = 10
 
 # API Gateway throttling.
 #
 # api_rate_limit / api_burst_limit are the stage-wide throttle and ARE
-# enforced, across all callers: 20 rps sustained / 40 burst is enough for
-# typical "trending" load. They are the real ceiling on request volume
-# (20 rps is ~1.7M requests/day), so lower them to lower the worst-case
-# bill.
+# enforced, across all callers. They are the real ceiling on request volume
+# and so on the worst-case bill: 5 rps is ~430k requests/day. Measured prod
+# traffic is about 1,000 requests/day, and its busiest 15 minutes in the
+# 14 days to 2026-12-14 averaged 0.3 rps. Raise these deliberately if real
+# traffic grows; a throttled caller gets HTTP 429.
 #
 # api_quota_limit is NOT enforced. It sets a usage-plan quota, and API
 # Gateway applies usage plans only to requests carrying an API key; this
 # endpoint is keyless. See the usage plan in api_gateway.tf.
 api_quota_limit = 50000
-api_rate_limit  = 20
-api_burst_limit = 40
+api_rate_limit  = 5
+api_burst_limit = 10
 
 # WAF per-IP rate (rolling 5-minute window).
 #
