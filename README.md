@@ -57,7 +57,7 @@ The public endpoint is rate-limited (currently 5 requests/second across all call
 ## What you get
 
 - **Single public `POST /mcp` endpoint** — Streamable HTTP JSON-RPC. Paste the URL into Claude and the eBird tools light up automatically.
-- **12 tools** covering recent observations, notable rarities, nearby observations (with species filters), hotspots, nearby hotspots, taxonomy, species forms, region-code lookup, and all-time species lists for a region — full table below.
+- **14 tools** covering recent observations, notable rarities, nearby observations (with species filters), observations on a past date, checklist effort for a day, hotspots, nearby hotspots, taxonomy, species forms, region-code lookup, and all-time species lists for a region — full table below.
 - **Civic-AI response design** — every response carries provenance (the upstream eBird URL, the parameters actually sent, a retrieved-at timestamp) plus epistemic caveats that keep LLMs honest about sparse data: absence-of-evidence framing, single-observer provenance, sampling-size warnings, notable-is-local rarity, taxonomic ambiguity.
 - **Sized for LLM context windows** — `maxResults` caps at 1,000 per call; result sets above 20 records render as a compact table instead of verbose blocks; a 200 KB response ceiling truncates at a record boundary with an explicit notice, never silently.
 - **AWS Lambda + API Gateway REST + WAFv2** — per-IP rate limiting, stage-wide throttling, CloudWatch alarms (Lambda errors, throttles, p95 duration, API Gateway 5xx), X-Ray tracing, JSON access logs.
@@ -165,7 +165,7 @@ On macOS/Linux the command is `/path/to/ebird-mcp/.venv/bin/python`. To use
 a config file somewhere else, add
 `"env": {"EBIRD_MCP_CONFIG_FILE": "/path/to/config.yaml"}`.
 
-It is the same server as the hosted one: the same twelve tools, protocol
+It is the same server as the hosted one: the same fourteen tools, protocol
 negotiation and error handling, served through the same request handler.
 Logs go to stderr; stdout carries only protocol messages. `get_taxonomy` is
 answered from a local bundle if you run `python scripts/refresh_taxonomy.py`
@@ -221,7 +221,7 @@ To test **your own changes** instead of the deployed server, start
 ```
 
 Keep only one of these entries enabled at a time — two would register two
-copies of the same twelve tools. Either way, restart Claude Code (or run
+copies of the same fourteen tools. Either way, restart Claude Code (or run
 `claude mcp list`) after editing so the tool list is re-fetched.
 
 ## Quickstart — deploy to AWS
@@ -292,6 +292,8 @@ logging:
 | `ebird__get_taxonomy_forms` | Subspecies/hybrid forms for a species code |
 | `ebird__find_region` | Find the eBird region code for a place name (country, state/province, county), or list the regions inside one |
 | `ebird__get_species_list` | Every bird eBird has on record for a region, all time, with names; `query` checks whether one bird is on the list |
+| `ebird__get_historic_observations` | The birds reported in a region on one past day (any date, one record per species) |
+| `ebird__get_checklist_stats` | Birding effort in a region on one day: checklists, observers and species reported |
 
 ## Operational notes
 

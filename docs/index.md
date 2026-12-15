@@ -227,6 +227,8 @@ The server exposes the same tool surface as the JS reference `ebird-mcp-server`,
 | `get_taxonomy_forms` | Subspecies and form codes for a species |
 | `find_region` | The eBird region code for a place name (country, state/province, county) |
 | `get_species_list` | Every bird eBird has on record for a region, all time; `query` checks for one bird |
+| `get_historic_observations` | The birds reported in a region on one past day |
+| `get_checklist_stats` | Birding effort in a region on one day: checklists, observers, species |
 
 !!! note "Tool names in your client"
     Clients show these tools with an `ebird__` prefix (e.g. `ebird__get_recent_observations`) — the server namespaces every tool by plugin automatically.

@@ -302,6 +302,9 @@ def _detail_param(detail: str) -> Optional[str]:
     return "full" if detail == "full" else None
 
 
+CHECKLIST_STATS_FIELDS = ("numChecklists", "numContributors", "numSpecies")
+
+
 class RegionListUnavailable(Exception):
     """The bundled region list is missing or unreadable."""
 
@@ -423,6 +426,50 @@ class EBirdClient:
                 "hotspot": hotspot,
             },
         )
+
+    async def get_historic_observations(
+        self,
+        region_code: str,
+        year: int,
+        month: int,
+        day: int,
+        max_results: Optional[int] = None,
+        include_provisional: Optional[bool] = None,
+        hotspot: Optional[bool] = None,
+    ) -> ApiResponse:
+        """Observations on one calendar day: one row per species, the
+        latest of that day (eBird's default rank). eBird answers a date
+        that does not exist with HTTP 500, so the caller validates it."""
+        return await self._get(
+            f"/data/obs/{region_code}/historic/{year}/{month}/{day}",
+            params={
+                "maxResults": max_results,
+                "includeProvisional": include_provisional,
+                "hotspot": hotspot,
+            },
+        )
+
+    async def get_checklist_stats(
+        self, region_code: str, year: int, month: int, day: int
+    ) -> ApiResponse:
+        """Checklists, contributors and species for a region on one day.
+
+        eBird returns one object; it comes back here as a one-row list so
+        it travels the same envelope as every other tool. A count eBird
+        did not send as an integer is None, never 0.
+        """
+        data, url, sent = await self._get(
+            f"/product/stats/{region_code}/{year}/{month}/{day}"
+        )
+        row: Dict[str, Any] = {
+            "regionCode": region_code,
+            "date": f"{year:04d}-{month:02d}-{day:02d}",
+        }
+        for field in CHECKLIST_STATS_FIELDS:
+            value = data.get(field) if isinstance(data, dict) else None
+            is_count = isinstance(value, int) and not isinstance(value, bool)
+            row[field] = value if is_count else None
+        return [row], url, sent
 
     async def get_notable_observations(
         self,

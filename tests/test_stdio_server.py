@@ -104,7 +104,7 @@ class StdioServerTests(unittest.TestCase):
         self.assertEqual(out[0]["result"]["protocolVersion"], "2025-11-25")
         self.assertIn("instructions", out[0]["result"])
         names = [t["name"] for t in out[1]["result"]["tools"]]
-        self.assertEqual(len(names), 12)
+        self.assertEqual(len(names), 14)
         self.assertIn("ebird__get_recent_observations", names)
         self.assertEqual(out[2]["result"], {})
 

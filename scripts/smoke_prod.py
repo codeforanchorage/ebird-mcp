@@ -23,7 +23,7 @@ chained into the next tool the way the server's own instructions say.
 REQUEST BUDGET
 --------------
 Prod sits behind a WAF rate rule of 50 requests per 5 minutes per IP,
-aggregated on (IP, Host). This script makes ~35 requests and paces them,
+aggregated on (IP, Host). This script makes ~38 requests and paces them,
 so a single run is comfortable but two back-to-back runs inside five
 minutes WILL trip it -- a burst of 403s means the WAF, not a regression.
 It also spends ~7 calls against the eBird daily quota (1000/day); the
@@ -152,7 +152,7 @@ except Exception as e:
 # tools/list: names, titles, schemas.
 try:
     tools = rpc("tools/list")["result"]["tools"]
-    check("tools/list returns the full tool surface", len(tools) == 12, f"{len(tools)} tools")
+    check("tools/list returns the full tool surface", len(tools) == 14, f"{len(tools)} tools")
     check("every tool name is plugin-prefixed",
           all(t["name"].startswith("ebird__") for t in tools))
     untitled = [t["name"] for t in tools if not t.get("title")]
@@ -378,6 +378,48 @@ try:
 except Exception as e:
     check("get_species_list", False, repr(e))
 
+# One past day: the observations reported, and the effort behind them.
+# A fixed spring date in a well-birded county, so both are non-empty and
+# will stay so; only the shape and the date are asserted. An impossible
+# date must be refused here, because eBird answers it with HTTP 500.
+HISTORIC = {"regionCode": "US-AK-020", "date": "2026-05-17"}
+try:
+    r = call_tool("get_historic_observations", HISTORIC)
+    payload = structured(r)
+    rows = payload["rows"] if payload else []
+    check("get_historic_observations returns that day's birds",
+          len(rows) > 20
+          and all(str(row.get("obsDt", "")).startswith("2026-05-17")
+                  for row in rows)
+          and payload["summary"]["distinct_species"] == len(rows),
+          f"{len(rows)} rows")
+except Exception as e:
+    check("get_historic_observations", False, repr(e))
+
+try:
+    r = call_tool("get_checklist_stats", HISTORIC)
+    payload = structured(r)
+    row = payload["rows"][0] if payload and payload["rows"] else {}
+    check("get_checklist_stats reports the day's effort",
+          row.get("date") == "2026-05-17"
+          and isinstance(row.get("numChecklists"), int)
+          and row["numChecklists"] > 0
+          and isinstance(row.get("numContributors"), int),
+          f"row: {row}")
+except Exception as e:
+    check("get_checklist_stats", False, repr(e))
+
+try:
+    r = call_tool("get_checklist_stats",
+                  {"regionCode": "US-AK-020", "date": "2026-02-30"})
+    result = r.get("result", {})
+    check("an impossible date is a tool error, not an upstream 500",
+          result.get("isError") is True
+          and "not a real calendar date" in str(result.get("error")),
+          str(result.get("error"))[:80])
+except Exception as e:
+    check("impossible date", False, repr(e))
+
 # The chaining capability the server's own instructions describe:
 # a code taken from real data feeds the next tool.
 if first_species:
@@ -416,7 +458,7 @@ MODERN_META = {
     "io.modelcontextprotocol/clientCapabilities": {},
 }
 SERVER_NAME = "eBird MCP"
-TOOL_COUNT = 12
+TOOL_COUNT = 14
 
 
 def modern(method, params=None, rid=None, name=None, version=MODERN):

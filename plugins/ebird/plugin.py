@@ -51,6 +51,7 @@ from plugins.ebird.ebird_client import (
     taxonomy_matches,
 )
 from plugins.ebird.schemas import (
+    CHECKLIST_STATS_SCHEMA,
     CAVEAT_ABSENCE_OF_EVIDENCE,
     CAVEAT_COUNT_NOT_REPORTED,
     CAVEAT_LOW_SURVEY_EFFORT,
@@ -89,6 +90,9 @@ _SPECIES_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 _LOCALE_RE = re.compile(r"[a-z]{2}(_[A-Z]{2})?")
 # A country or subnational1 code: what find_region's `parent` may be.
 _PARENT_REGION_RE = re.compile(r"[A-Z]{2}(-[A-Z0-9]+)?")
+# A calendar date as a caller writes it; real-date checks come after.
+_DATE_RE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
+_MIN_DATE_YEAR = 1800
 _REGION_SEARCH_TEXT_LIMIT = 25
 _REGION_SEARCH_DEFAULT_ROWS = 50
 # get_taxonomy `query`: a bird name or code. Never reaches a URL.
@@ -113,6 +117,7 @@ _OBSERVATION_TOOLS = frozenset({
     "get_nearby_observations",
     "get_nearby_notable_observations",
     "get_nearby_observations_for_species",
+    "get_historic_observations",
 })
 
 _NEARBY_OBSERVATION_TOOLS = frozenset({
@@ -135,6 +140,7 @@ _NOTABLE_TOOLS = frozenset({
 # notable report, so one species can appear several times.
 _REGION_DEDUPED_TOOLS = frozenset({
     "get_recent_observations",
+    "get_historic_observations",
 })
 
 _SPECIES_SPECIFIC_TOOLS = frozenset({
@@ -225,6 +231,8 @@ TOOL_TITLES = {
     "get_taxonomy_forms": "Taxonomy Forms",
     "find_region": "Region Lookup",
     "get_species_list": "Species List",
+    "get_historic_observations": "Observations on a Date",
+    "get_checklist_stats": "Checklist Effort",
 }
 
 
@@ -245,6 +253,8 @@ TOOL_OUTPUT_SCHEMAS = {
     "get_taxonomy_forms": TAXONOMY_FORMS_SCHEMA,
     "find_region": REGIONS_SCHEMA,
     "get_species_list": SPECIES_LIST_SCHEMA,
+    "get_historic_observations": OBSERVATIONS_SCHEMA,
+    "get_checklist_stats": CHECKLIST_STATS_SCHEMA,
 }
 
 
@@ -323,8 +333,11 @@ class EBirdPlugin(MCPPlugin):
             "Find hotspot L-codes with get_hotspots / get_nearby_hotspots; "
             "L-codes work anywhere a regionCode is accepted.\n"
             "3. Query observations with the region/species/nearby tools. "
-            "They reach back 30 days at most; for which birds have EVER been "
-            "recorded in a region, use get_species_list.\n\n"
+            "They reach back 30 days at most; for one earlier day use "
+            "get_historic_observations, and for which birds have EVER been "
+            "recorded in a region, use get_species_list. "
+            "get_checklist_stats says how much birding a day had, which is "
+            "what a quiet result has to be read against.\n\n"
             "Data caveats that apply to every tool:\n"
             "- eBird is opt-in observation logging, not a systematic survey. Zero "
             "records means 'not reported in this window', never 'absent'.\n"
@@ -416,6 +429,14 @@ class EBirdPlugin(MCPPlugin):
                 "state / country names and codes, eBird's obsId, and whether "
                 "the record has photos or audio and observer comments. "
                 "Default: 'simple'."
+            ),
+        }
+
+        date = {
+            "type": "string",
+            "description": (
+                "The calendar day, as YYYY-MM-DD (e.g. '2026-05-17'). It is "
+                "the local date at the place observed. Not in the future."
             ),
         }
 
@@ -759,6 +780,75 @@ class EBirdPlugin(MCPPlugin):
                     "required": ["regionCode"],
                 },
             ),
+            ToolDefinition(
+                name="get_historic_observations",
+                description=(
+                    "Get the birds reported in an eBird region on one past "
+                    "day (regionCode='US-AK-020', date='2026-05-17'). The "
+                    "recent-observation tools reach back 30 days; this "
+                    "reaches any date. Returns ONE record per species: the "
+                    "latest observation of it that day, not every sighting, "
+                    "so do not filter the rows by location to learn what "
+                    "was at one place — pass that place's hotspot L-code as "
+                    "regionCode instead. Pair it with get_checklist_stats "
+                    "for the same region and date to see how many "
+                    "checklists the result rests on.\n\n"
+                    + absence_caveat
+                ),
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "regionCode": region_code,
+                        "date": date,
+                        "maxResults": {
+                            "type": "integer",
+                            "description": (
+                                "Maximum number of species rows to return "
+                                f"(1-{_MAX_RESULTS_CEILING}). Default: "
+                                f"{_MAX_RESULTS_CEILING}, which is the "
+                                "whole day for almost any region."
+                            ),
+                            "minimum": 1,
+                            "maximum": _MAX_RESULTS_CEILING,
+                        },
+                        "includeProvisional": include_provisional,
+                        "hotspot": hotspot,
+                    },
+                    "required": ["regionCode", "date"],
+                },
+            ),
+            ToolDefinition(
+                name="get_checklist_stats",
+                description=(
+                    "Get the birding effort in an eBird region on one day: "
+                    "how many checklists were submitted, by how many "
+                    "observers, and how many species they reported. Use it "
+                    "to judge a quiet or empty observation result: no "
+                    "records from 2 checklists says almost nothing, while "
+                    "no records from 200 is real evidence. Takes a country, "
+                    "state / province or county code, NOT a hotspot L-code "
+                    "(eBird reports zeros for those). A large country can "
+                    "take longer than this server waits; use a state or "
+                    "county code if it times out."
+                ),
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "regionCode": {
+                            "type": "string",
+                            "description": (
+                                "eBird region code: country (US), "
+                                "subnational1 (US-AK) or subnational2 "
+                                "(US-AK-020). Look one up with "
+                                "find_region(query=<place name>). Hotspot "
+                                "L-codes are not accepted."
+                            ),
+                        },
+                        "date": date,
+                    },
+                    "required": ["regionCode", "date"],
+                },
+            ),
         ]
 
         # Attach display titles and output schemas. Done here rather than
@@ -789,6 +879,13 @@ class EBirdPlugin(MCPPlugin):
             # handler with its trace intact.
             logger.warning("Rejected %s arguments: %s", tool_name, e)
             return ToolResult(content=[], success=False, error_message=str(e))
+
+        if tool_name == "get_historic_observations":
+            # One day is a bounded set (a row per species), and a list cut
+            # at the usual default of 100 would drop birds from an
+            # ordinary spring day. Set here so the caveats and the
+            # structured summary see the same cap the request used.
+            arguments.setdefault("maxResults", _MAX_RESULTS_CEILING)
 
         detail = arguments.get("detail", "simple")
         if detail not in ("simple", "full"):
@@ -1022,6 +1119,37 @@ class EBirdPlugin(MCPPlugin):
                 query=arguments.get("query"),
             )
 
+        if tool_name == "get_historic_observations":
+            day = dt.date.fromisoformat(_require(arguments, "date"))
+            return await _RETRY(client.get_historic_observations)(
+                region_code=_require(arguments, "regionCode"),
+                year=day.year,
+                month=day.month,
+                day=day.day,
+                max_results=arguments.get("maxResults", _MAX_RESULTS_CEILING),
+                include_provisional=arguments.get("includeProvisional"),
+                hotspot=arguments.get("hotspot"),
+            )
+
+        if tool_name == "get_checklist_stats":
+            region = _require(arguments, "regionCode")
+            if _LOCID_RE.fullmatch(region):
+                raise ToolInputError(
+                    f"get_checklist_stats does not take a hotspot location "
+                    f"ID: eBird reports zero checklists for {region!r} "
+                    f"here even on days it has some. Use the code of the "
+                    f"county or state the hotspot is in (find_region), or "
+                    f"get_historic_observations with the L-code to see "
+                    f"what was reported there."
+                )
+            day = dt.date.fromisoformat(_require(arguments, "date"))
+            return await _RETRY(client.get_checklist_stats)(
+                region_code=region,
+                year=day.year,
+                month=day.month,
+                day=day.day,
+            )
+
         raise _UnknownTool(tool_name)
 
 
@@ -1237,6 +1365,9 @@ def _clamp_and_validate(args: Dict[str, Any]) -> Dict[str, Any]:
                 f"{list(regions.REGION_TYPES)}."
             )
 
+    if "date" in out:
+        out["date"] = _validate_date(out["date"])
+
     if out.get("back") is not None:
         out["back"] = _clamp_int(out["back"], 1, 30, "back")
     if out.get("maxResults") is not None:
@@ -1258,6 +1389,42 @@ def _clamp_and_validate(args: Dict[str, Any]) -> Dict[str, Any]:
         out["lng"] = lng
 
     return out
+
+
+def _validate_date(value: Any) -> str:
+    """A caller's `date` as a zero-padded ISO string, or ToolInputError.
+
+    Checked here because eBird answers a date that does not exist
+    (2026-02-30) with HTTP 500, which would read as their outage. One day
+    of slack on "the future": the date is local to the place observed,
+    which can be a day ahead of UTC.
+    """
+    match = _DATE_RE.fullmatch(value.strip()) if isinstance(value, str) else None
+    if match is None:
+        raise ToolInputError(
+            f"Invalid date: {value!r}. Expected YYYY-MM-DD, e.g. "
+            f"'2026-05-17'."
+        )
+    year, month, day = match.groups()
+    iso = f"{year}-{month.zfill(2)}-{day.zfill(2)}"
+    try:
+        parsed = dt.date.fromisoformat(iso)
+    except ValueError:
+        raise ToolInputError(
+            f"Invalid date: {value!r} is not a real calendar date."
+        ) from None
+    if parsed.year < _MIN_DATE_YEAR:
+        raise ToolInputError(
+            f"Invalid date: {value!r}. eBird has no records before "
+            f"{_MIN_DATE_YEAR}."
+        )
+    today = _now_naive_utc().date()
+    if parsed > today + dt.timedelta(days=1):
+        raise ToolInputError(
+            f"Invalid date: {iso} is in the future (today is {today}). "
+            f"Nothing has been reported for it yet."
+        )
+    return iso
 
 
 def _clamp_int(value: Any, lo: int, hi: int, name: str) -> int:
@@ -1451,6 +1618,19 @@ _REGION_DEDUPED_CAVEAT = (
 )
 
 
+_HISTORIC_DEDUPED_CAVEAT = (
+    "⚠️ ONE-RECORD-PER-SPECIES: this returns only the latest observation of "
+    "each species on that day. The location on each record is just where "
+    "that species was last reported *anywhere in the region* that day — it "
+    "is NOT a complete per-location list, and the rows are NOT every "
+    "sighting. Do NOT filter this list by location to answer \"what was "
+    "seen at <place>\": resolve the place to a hotspot L-code (get_hotspots "
+    "/ get_nearby_hotspots) and re-call this tool with that L-code as "
+    "regionCode. The number of distinct checklists in these rows also "
+    "understates the day's effort: get_checklist_stats has the real count."
+)
+
+
 def _build_caveats(
     tool_name: str,
     data: Any,
@@ -1489,7 +1669,10 @@ def _build_caveats(
             if isinstance(region, str) and not _LOCID_RE.fullmatch(region):
                 caveats.append(
                     _caveat(
-                        CAVEAT_ONE_RECORD_PER_SPECIES, _REGION_DEDUPED_CAVEAT
+                        CAVEAT_ONE_RECORD_PER_SPECIES,
+                        _HISTORIC_DEDUPED_CAVEAT
+                        if tool_name == "get_historic_observations"
+                        else _REGION_DEDUPED_CAVEAT,
                     )
                 )
 
@@ -1605,6 +1788,23 @@ def _build_caveats(
                         f"the search with a longer `query`, `parent` or "
                         f"`type`, or raise maxResults (up to "
                         f"{_MAX_RESULTS_CEILING}).",
+                    )
+                )
+
+        if tool_name == "get_checklist_stats" and isinstance(data, list):
+            row = data[0] if data and isinstance(data[0], dict) else {}
+            checklists = row.get("numChecklists")
+            if (
+                isinstance(checklists, int)
+                and 0 < checklists < _LOW_EFFORT_CHECKLIST_THRESHOLD
+            ):
+                caveats.append(
+                    _caveat(
+                        CAVEAT_LOW_SURVEY_EFFORT,
+                        f"⚠️ LOW SURVEY EFFORT: only {checklists} "
+                        f"checklist{'s' if checklists != 1 else ''} that "
+                        f"day. Absences and totals from so little effort "
+                        f"usually mean no one looked, not no birds.",
                     )
                 )
 
@@ -1750,11 +1950,14 @@ def _build_caveats(
                 )
             )
 
-        stale = _window_staleness_caveat(
-            data,
-            arguments.get("back"),
-            plugin_config.default_back,
-        )
+        # A single past day has no "window" to be stale within.
+        stale = None
+        if tool_name != "get_historic_observations":
+            stale = _window_staleness_caveat(
+                data,
+                arguments.get("back"),
+                plugin_config.default_back,
+            )
         if stale:
             caveats.append(stale)
 
@@ -2146,6 +2349,17 @@ def _build_structured(
         }
         return envelope
 
+    if tool_name == "get_checklist_stats":
+        rows = [dict(r) for r in data if isinstance(r, dict)]
+        envelope["rows"] = rows
+        envelope["summary"] = {
+            "returned": len(rows),
+            "total_count": len(rows),
+            "truncated": False,
+            "retrieved_at": retrieved_at,
+        }
+        return envelope
+
     if tool_name == "get_taxonomy_forms":
         # Upstream returns a bare list of code strings.
         codes = [c for c in data if isinstance(c, str)]
@@ -2218,6 +2432,8 @@ def _format_body(
         return _format_regions(data, arguments)
     if tool_name == "get_species_list":
         return _format_species_list(data, arguments)
+    if tool_name == "get_checklist_stats":
+        return _format_checklist_stats(data, arguments)
     return json.dumps(data, indent=2)
 
 
@@ -2694,6 +2910,20 @@ def _empty_observation_body(
             f"\n\nNOTE — this query was NARROWED by filters you supplied, "
             f"any of which can produce an empty result on its own:{joined}\n"
             f"Re-run without them before concluding anything about absence."
+        )
+
+    if tool_name == "get_historic_observations":
+        day = arguments.get("date") or "that day"
+        return (
+            f"No eBird observations reported in '{region}' on {day}.\n\n"
+            f"⚠️ ABSENCE-OF-EVIDENCE: this almost always means nobody "
+            f"submitted a checklist there that day, not that no birds were "
+            f"present. eBird is opt-in observation logs, not a systematic "
+            f"survey, and coverage thins out quickly for older dates. "
+            f"get_checklist_stats(regionCode='{region}', date='{day}') "
+            f"says how many checklists there were."
+            + (_region_code_note(region) if region else "")
+            + filter_note
         )
 
     if tool_name in _SPECIES_SPECIFIC_TOOLS:
@@ -3215,6 +3445,49 @@ def _format_species_list(entries: Any, arguments: Dict[str, Any]) -> str:
         for family, names in families.items()
     ]
     return head + "\n\n" + _join_with_size_cap(blocks, sep="\n")
+
+
+def _format_checklist_stats(rows: Any, arguments: Dict[str, Any]) -> str:
+    """Text for get_checklist_stats: the day's effort, and how to read it."""
+    region = str(arguments.get("regionCode") or "?")
+    day = str(arguments.get("date") or "?")
+    row = rows[0] if isinstance(rows, list) and rows else {}
+    place = _species_list_place(region)
+    checklists = row.get("numChecklists")
+    contributors = row.get("numContributors")
+    species = row.get("numSpecies")
+
+    if checklists is None:
+        return (
+            f"eBird returned no checklist count for {place} on {day}. "
+            f"Treat the day's birding effort as unknown, not as zero."
+        )
+    if checklists == 0:
+        return (
+            f"eBird has no checklists for {place} on {day}: nobody "
+            f"reported birds there that day, so an empty observation "
+            f"result for it says nothing about which birds were present. "
+            f"eBird gives the same zeros for a day before its records for "
+            f"the area begin."
+            + _region_code_note(region)
+        )
+
+    def count(value: Any, one: str, many: str) -> str:
+        if value is None:
+            return f"an unreported number of {many}"
+        return f"{value:,} {one if value == 1 else many}"
+
+    return (
+        f"On {day} eBird has {count(checklists, 'checklist', 'checklists')} "
+        f"from {count(contributors, 'observer', 'observers')} in {place}, "
+        f"reporting {count(species, 'species', 'species')}.\n\n"
+        f"This is the birding effort behind any observation result for "
+        f"that region and day. A bird missing from a day with a handful "
+        f"of checklists was probably not looked for; the more checklists, "
+        f"the more a missing bird means. The species figure is eBird's "
+        f"own tally and can differ from the row count of "
+        f"get_historic_observations for the same day."
+    )
 
 
 def _format_taxonomy_forms(forms: Any) -> str:

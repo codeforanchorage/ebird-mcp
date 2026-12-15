@@ -695,3 +695,59 @@ SPECIES_LIST_SCHEMA = _envelope(
         }
     ),
 )
+
+
+# ---- Checklist stats rows -------------------------------------------------
+
+_CHECKLIST_STATS_ROW = {
+    "type": "object",
+    "properties": {
+        "regionCode": {
+            "type": "string",
+            "description": "The region the counts are for.",
+        },
+        "date": {
+            "type": "string",
+            "description": "The calendar day the counts are for, YYYY-MM-DD.",
+        },
+        "numChecklists": {
+            "type": ["integer", "null"],
+            "minimum": 0,
+            "description": (
+                "Checklists submitted for the region on that day: the "
+                "birding effort behind any observation result for it. 0 "
+                "means nobody reported, so nothing can be read into a "
+                "missing bird. Null only if eBird sent no figure."
+            ),
+        },
+        "numContributors": {
+            "type": ["integer", "null"],
+            "minimum": 0,
+            "description": (
+                "Distinct observers who submitted those checklists; null "
+                "as for numChecklists."
+            ),
+        },
+        "numSpecies": {
+            "type": ["integer", "null"],
+            "minimum": 0,
+            "description": (
+                "eBird's own species tally for the day; null as for "
+                "numChecklists. It can differ from the row count of "
+                "get_historic_observations for the same day."
+            ),
+        },
+    },
+}
+
+CHECKLIST_STATS_SCHEMA = _envelope(
+    rows={
+        "type": "array",
+        "description": (
+            "One row: the region's checklist, contributor and species "
+            "counts for the requested day."
+        ),
+        "items": _CHECKLIST_STATS_ROW,
+    },
+    summary=_summary(),
+)
