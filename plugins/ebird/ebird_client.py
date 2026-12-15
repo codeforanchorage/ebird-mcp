@@ -8,6 +8,7 @@ echoes those back in tool responses so the LLM cannot omit attribution
 or misreport what was asked.
 """
 
+import csv
 import datetime as _dt
 import difflib
 import json
@@ -267,14 +268,27 @@ class EBirdClient:
     ) -> None:
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
-        self._client = httpx.AsyncClient(
-            base_url=self.base_url,
-            headers={"X-eBirdApiToken": api_key},
-            timeout=timeout,
-        )
+        self.timeout = timeout
+        self._http: Optional[httpx.AsyncClient] = None
+
+    @property
+    def _client(self) -> httpx.AsyncClient:
+        """The HTTP client, built on first use. On Lambda the plugin is
+        re-initialized for every request, and building a client loads the
+        TLS trust store: a call served from the taxonomy bundle should
+        not pay for a connection it never opens."""
+        if self._http is None:
+            self._http = httpx.AsyncClient(
+                base_url=self.base_url,
+                headers={"X-eBirdApiToken": self.api_key},
+                timeout=self.timeout,
+            )
+        return self._http
 
     async def aclose(self) -> None:
-        await self._client.aclose()
+        if self._http is not None:
+            await self._http.aclose()
+            self._http = None
 
     async def _get(
         self,
@@ -542,14 +556,15 @@ def _parse_hotspot_text(text: str, lat: float, lng: float) -> List[Dict[str, Any
 
     Each line of the CSV is:
         locId,countryCode,subnational1Code,subnational2Code,lat,lng,locName,latestObsDt,numSpeciesAllTime
-    Older variants only return locId. We accept either.
+    Older variants only return locId. We accept either. Parsed with the
+    csv module because hotspot names contain commas and are then quoted
+    ("Kincaid Park, Anchorage"); a plain split shifts every later column.
     """
     out: List[Dict[str, Any]] = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
+    for row in csv.reader(text.splitlines()):
+        fields = [f.strip() for f in row]
+        if not fields or not fields[0]:
             continue
-        fields = [f.strip() for f in line.split(",")]
         loc_id = fields[0]
         record: Dict[str, Any] = {
             "locId": loc_id,
@@ -557,6 +572,14 @@ def _parse_hotspot_text(text: str, lat: float, lng: float) -> List[Dict[str, Any
             "lat": float(fields[4]) if len(fields) > 4 and fields[4] else lat,
             "lng": float(fields[5]) if len(fields) > 5 and fields[5] else lng,
         }
+        for key, index in (
+            ("countryCode", 1),
+            ("subnational1Code", 2),
+            ("subnational2Code", 3),
+            ("latestObsDt", 7),
+        ):
+            if len(fields) > index and fields[index]:
+                record[key] = fields[index]
         if len(fields) > 8 and fields[8]:
             try:
                 record["numSpeciesAllTime"] = int(fields[8])

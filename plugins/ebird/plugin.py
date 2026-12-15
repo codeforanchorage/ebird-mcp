@@ -77,14 +77,21 @@ logger = logging.getLogger(__name__)
 # newline, so "US\n" would pass.
 _REGION_RE = re.compile(r"([A-Z]{2}(-[A-Z0-9]+)*|L\d+)")
 _LOCID_RE = re.compile(r"L\d+")
-_SPECIES_RE = re.compile(r"[a-z0-9]+")
+# Hyphens only between alphanumeric runs: eBird has one such code today
+# ('bird-o1'). No dot or slash, so the value stays a single path segment.
+_SPECIES_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 _LOCALE_RE = re.compile(r"[a-z]{2}(_[A-Z]{2})?")
 # get_taxonomy `query`: a bird name or code. Never reaches a URL.
 _MAX_QUERY_CHARS = 100
 # Matches rendered in the text for a `query` search (structuredContent has
 # them all, up to _MAX_STRUCTURED_ROWS).
 _TAXONOMY_SEARCH_TEXT_LIMIT = 25
-_TAXONOMY_CAT = frozenset({"species", "issf", "hybrid", "slash", "spuh", "domestic", "form"})
+_TAXONOMY_CAT = frozenset(
+    {
+        "species", "issf", "hybrid", "intergrade", "slash", "spuh",
+        "domestic", "form",
+    }
+)
 
 
 # Tool grouping — drives caveat dispatch and per-tool body decisions.
@@ -362,7 +369,8 @@ class EBirdPlugin(MCPPlugin):
             "type": "integer",
             "description": (
                 f"Maximum number of results to return (1-{_MAX_RESULTS_CEILING}). "
-                f"Default: 100. For larger sets, narrow with back/dist and "
+                f"Default: {self.plugin_config.default_max_results}. For "
+                f"larger sets, narrow with back/dist and "
                 f"aggregate across calls."
             ),
             "minimum": 1,
@@ -607,8 +615,10 @@ class EBirdPlugin(MCPPlugin):
                         "cat": {
                             "type": "string",
                             "description": (
-                                "Taxonomic category filter: 'species', 'issf', 'hybrid', 'slash', "
-                                "'spuh', 'domestic', 'form'. Default: 'species' — or, when "
+                                "Taxonomic category filter: 'species', 'issf', 'hybrid', "
+                                "'intergrade', 'slash', 'spuh', 'domestic', 'form', or "
+                                "several separated by commas ('species,issf'). "
+                                "Default: 'species' — or, when "
                                 "`query` is given, every category (so subspecies and hybrids "
                                 "are findable; full species are listed first)."
                             ),
@@ -691,9 +701,8 @@ class EBirdPlugin(MCPPlugin):
             logger.warning("Daily upstream quota soft-gate triggered: %s", e)
             return ToolResult(content=[], success=False, error_message=str(e))
         except httpx.HTTPStatusError as e:
-            body_excerpt = e.response.text[:500] if e.response is not None else ""
-            msg = f"eBird API HTTP {e.response.status_code}: {body_excerpt}"
-            logger.warning(msg)
+            msg = _http_error_message(e)
+            logger.warning("%s (in %s)", msg, tool_name)
             return ToolResult(content=[], success=False, error_message=msg)
         except httpx.TimeoutException as e:
             # Upstream trouble, not a bug here: WARNING, no traceback. The
@@ -875,6 +884,75 @@ class _UnknownTool(Exception):
 # ---- Validation helpers ---------------------------------------------------
 
 
+def _upstream_error_titles(response: Any) -> str:
+    """eBird's own explanation from an error body, or a short excerpt.
+
+    eBird answers errors with {"errors": [{"status", "code", "title"}]};
+    anything else (an HTML gateway page, plain text) is clipped."""
+    try:
+        errors = response.json().get("errors")
+        titles = [
+            e["title"]
+            for e in errors
+            if isinstance(e, dict) and isinstance(e.get("title"), str)
+        ]
+        if titles:
+            return "; ".join(titles)[:300]
+    except Exception:
+        pass
+    text = getattr(response, "text", "") or ""
+    return " ".join(text.split())[:300]
+
+
+def _http_error_message(exc: httpx.HTTPStatusError) -> str:
+    """A tool error that says whose problem an upstream status is, and
+    what to do about it. Always starts 'eBird API HTTP <status>'."""
+    response = exc.response
+    status = response.status_code
+    detail = _upstream_error_titles(response)
+    head = f"eBird API HTTP {status}"
+    if detail:
+        head += f": {detail}"
+    if not head.endswith("."):
+        head += "."
+
+    if status == 400 and "unknown species" in detail.lower():
+        hint = (
+            "eBird does not know that speciesCode. Look the bird up with "
+            "get_taxonomy(query='<name>') and use the speciesCode it returns."
+        )
+    elif status == 400:
+        hint = (
+            "eBird rejected an argument. Check regionCode and speciesCode "
+            "against get_taxonomy / get_hotspots rather than guessing them."
+        )
+    elif status in (401, 403):
+        hint = (
+            "This server's eBird API key was refused. That is a server "
+            "configuration problem, not a problem with the request; "
+            "retrying will not help."
+        )
+    elif status == 404:
+        hint = (
+            "eBird has nothing at that path, which usually means a "
+            "regionCode or speciesCode it does not recognise."
+        )
+    elif status == 429:
+        hint = (
+            "eBird is rate-limiting this server's shared API key. Wait a "
+            "few minutes before retrying; repeating the call now makes it "
+            "worse."
+        )
+    elif status >= 500:
+        hint = (
+            "This is a failure on eBird's side, not a problem with the "
+            "request. Try again shortly."
+        )
+    else:
+        hint = ""
+    return f"{head} {hint}".strip()
+
+
 def _require(args: Dict[str, Any], key: str) -> Any:
     """Fetch a required argument or reject the call.
 
@@ -917,17 +995,23 @@ def _clamp_and_validate(args: Dict[str, Any]) -> Dict[str, Any]:
                 f"Invalid speciesCode: {v!r}. Expected lowercase alphanumeric, "
                 f"e.g. 'amecro' for American Crow. Note: these are eBird's "
                 f"own codes (usually 6 letters), NOT 4-letter banding alpha "
-                f"codes."
+                f"codes. Look one up with get_taxonomy(query='<bird name>')."
             )
 
     if "cat" in out and out["cat"] is not None:
         v = out["cat"]
         # isinstance first: an unhashable value (a list) would raise
         # TypeError on the set lookup and be logged as a server fault.
-        if not isinstance(v, str) or v not in _TAXONOMY_CAT:
+        # One category or a comma-separated list, as eBird itself accepts.
+        parts = (
+            [p.strip() for p in v.split(",")] if isinstance(v, str) else []
+        )
+        if not parts or any(p not in _TAXONOMY_CAT for p in parts):
             raise ToolInputError(
-                f"Invalid cat: {v!r}. Allowed: {sorted(_TAXONOMY_CAT)}."
+                f"Invalid cat: {v!r}. Allowed: {sorted(_TAXONOMY_CAT)}, "
+                f"or several separated by commas (e.g. 'species,issf')."
             )
+        out["cat"] = ",".join(dict.fromkeys(parts))
 
     # `fmt` is no longer a tool argument (the CSV path never worked: the
     # response was parsed as JSON). "json" is still accepted so an older
@@ -2291,6 +2375,15 @@ def _empty_observation_body(
         )
 
     where = f"in '{region}'" if region else "near the query point"
+    # eBird answers an unrecognised region code with an empty list, not an
+    # error, so a mistyped code is indistinguishable from a quiet region.
+    region_note = (
+        f" Also check the code itself: eBird returns this same empty "
+        f"result for a regionCode it does not recognise, so a mistyped "
+        f"'{region}' looks identical to a region with no reports."
+        if region
+        else ""
+    )
     return (
         f"No eBird observations reported {where} during {window}.\n\n"
         f"⚠️ ABSENCE-OF-EVIDENCE: this almost always means low or no birding "
@@ -2298,6 +2391,7 @@ def _empty_observation_body(
         f"opt-in observation logs, not a systematic survey. Try expanding "
         f"back, increasing dist, or checking get_hotspots / "
         f"get_nearby_hotspots for active birding locations."
+        + region_note
         + filter_note
     )
 

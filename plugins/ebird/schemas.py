@@ -473,7 +473,7 @@ _TAXONOMY_ROW = {
             "type": ["string", "null"],
             "description": (
                 "eBird taxonomic category: species, issf (subspecies), "
-                "hybrid, slash, spuh, domestic, form. ONLY 'species' rows "
+                "hybrid, intergrade, slash, spuh, domestic, form. ONLY 'species' rows "
                 "count toward a species total — a hybrid or a 'spuh' is an "
                 "observation the observer could not resolve to one species."
             ),

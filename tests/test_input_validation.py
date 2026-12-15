@@ -307,3 +307,34 @@ class MalformedArgumentTests(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class HyphenatedSpeciesCodeTests(unittest.TestCase):
+    """eBird has a real code with a hyphen ('bird-o1'). It is accepted;
+    nothing that could leave the path segment is."""
+
+    def test_real_hyphenated_code_is_accepted(self) -> None:
+        out = _clamp_and_validate({"speciesCode": "bird-o1"})
+        self.assertEqual(out["speciesCode"], "bird-o1")
+
+    def test_hyphen_only_between_alphanumeric_runs(self) -> None:
+        for bad in ("-amecro", "amecro-", "ame--cro", "-", "a/-b", "a-../b"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ToolInputError):
+                    _clamp_and_validate({"speciesCode": bad})
+
+
+class TaxonomyCategoryTests(unittest.TestCase):
+    def test_intergrade_is_a_category(self) -> None:
+        out = _clamp_and_validate({"cat": "intergrade"})
+        self.assertEqual(out["cat"], "intergrade")
+
+    def test_comma_list_is_accepted_and_tidied(self) -> None:
+        out = _clamp_and_validate({"cat": "species, issf,species"})
+        self.assertEqual(out["cat"], "species,issf")
+
+    def test_one_bad_member_rejects_the_list(self) -> None:
+        for bad in ("species,bogus", "species,", ",", "", ["species"]):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ToolInputError):
+                    _clamp_and_validate({"cat": bad})

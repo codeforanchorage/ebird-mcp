@@ -27,7 +27,7 @@ OUTPUT_PATH = PROJECT_ROOT / "plugins" / "ebird" / "data" / "taxonomy.json"
 # Without an explicit cat, eBird's default response is `species` only. Listing
 # every category gets us the full taxonomy in one shot so the in-Lambda filter
 # can answer any cat without a fallback HTTP call.
-CATEGORIES = "species,issf,hybrid,slash,spuh,domestic,form"
+CATEGORIES = "species,issf,hybrid,intergrade,slash,spuh,domestic,form"
 URL = (
     "https://api.ebird.org/v2/ref/taxonomy/ebird"
     f"?fmt=json&locale=en&cat={CATEGORIES}"
