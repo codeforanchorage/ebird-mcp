@@ -35,7 +35,7 @@ variable "lambda_reserved_concurrency" {
 }
 
 variable "api_quota_limit" {
-  description = "API Gateway daily request quota."
+  description = "Usage-plan daily quota. NOT ENFORCED: usage plans apply only to requests with an API key, and the endpoint is keyless."
   type        = number
   default     = 1000
 }

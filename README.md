@@ -60,10 +60,10 @@ The public endpoint is rate-limited (currently 50,000 requests/day, 20 rps susta
 - **10 tools** covering recent observations, notable rarities, nearby observations (with species filters), hotspots, nearby hotspots, taxonomy, and species forms — full table below.
 - **Civic-AI response design** — every response carries provenance (the upstream eBird URL, the parameters actually sent, a retrieved-at timestamp) plus epistemic caveats that keep LLMs honest about sparse data: absence-of-evidence framing, single-observer provenance, sampling-size warnings, notable-is-local rarity, taxonomic ambiguity.
 - **Sized for LLM context windows** — `maxResults` caps at 1,000 per call; result sets above 20 records render as a compact table instead of verbose blocks; a 200 KB response ceiling truncates at a record boundary with an explicit notice, never silently.
-- **AWS Lambda + API Gateway REST + WAFv2** — per-IP rate limiting, daily quota, CloudWatch alarms (Lambda errors, throttles, p95 duration, API Gateway 5xx), X-Ray tracing, JSON access logs.
+- **AWS Lambda + API Gateway REST + WAFv2** — per-IP rate limiting, stage-wide throttling, CloudWatch alarms (Lambda errors, throttles, p95 duration, API Gateway 5xx), X-Ray tracing, JSON access logs.
 - **One Terraform apply** — `./scripts/deploy.sh --environment prod` builds the deployment zip, plans, prompts, and applies.
 - **Stateless and horizontally scalable** — `Mcp-Session-Id` is for log correlation only; no per-session storage.
-- **Hard cost ceiling** — default `api_quota_limit` in `prod.tfvars` is 50k requests/day, capping worst-case AWS spend around $25/month even under a denial-of-wallet attack.
+- **Bounded cost** — the API Gateway stage throttle (`api_rate_limit`) and Lambda reserved concurrency cap how fast requests can arrive, whatever their source. There is no enforced daily quota; see [Cost](#cost).
 
 ## Architecture
 
@@ -71,7 +71,7 @@ The public endpoint is rate-limited (currently 50,000 requests/day, 20 rps susta
 Claude / MCP client
   -> POST <api-gateway>/mcp  (JSON-RPC 2.0)
      -> WAFv2 (rate limit, managed rules)
-     -> API Gateway REST stage  (throttle, usage plan)
+     -> API Gateway REST stage  (throttle)
         -> Lambda  (Python 3.14)
            server.adapters.aws_lambda.lambda_handler
               -> server.http_handler.UniversalHTTPHandler
@@ -295,7 +295,7 @@ logging:
 
 - **Stateless.** `Mcp-Session-Id` is for log correlation; the server stores no per-session state. Horizontally scalable.
 - **CORS / Origin validation.** The Lambda's `UniversalHTTPHandler` allowlist accepts `https://claude.ai`, `https://claude.com`, `https://console.anthropic.com`, and the MCP Inspector on `localhost:6274`. Browser requests from any other Origin get 403; non-browser clients (including claude.ai's backend connector, which sends no Origin header) are unaffected. To change the list, set `server_allowed_origins` in `config.yaml` (it replaces the default list, so include every origin you want).
-- **Rate limits.** Defaults in `prod.tfvars`: WAF 50 req/IP per 5 min (sized against the upstream eBird 1000-calls/day quota, not AWS capacity), API GW 20 rps sustained / 40 burst / 50,000 per day. Tune for your traffic. Code for Anchorage's own instance sets `use_shared_waf = true`, which attaches a web ACL shared by its whole MCP fleet; the per-IP limit for that instance is then set in the `mcp-stats` repo, not here. Leave `use_shared_waf` false to get a dedicated ACL governed by `waf_rate_limit_per_5min`.
+- **Rate limits.** Defaults in `prod.tfvars`: WAF 50 req/IP per 5 min (sized against the upstream eBird 1000-calls/day quota, not AWS capacity), API GW 20 rps sustained / 40 burst across all callers. Tune for your traffic. The usage plan's `api_quota_limit` (50,000 per day) is **not enforced**: API Gateway applies a usage plan only to requests that carry an API key, and this endpoint takes none. Code for Anchorage's own instance sets `use_shared_waf = true`, which attaches a web ACL shared by its whole MCP fleet; the per-IP limit for that instance is then set in the `mcp-stats` repo, not here. Leave `use_shared_waf` false to get a dedicated ACL governed by `waf_rate_limit_per_5min`.
 - **Input validation, in two layers.** `regionCode`/`speciesCode`/`locale` flow into upstream URL paths, so the plugin regex-validates them before any URL is constructed (`plugins/ebird/plugin.py::_clamp_and_validate`, pinned by `tests/test_input_validation.py`). On prod, the WAF's managed rule sets (`CommonRuleSet`, `KnownBadInputs`) independently 403 traversal-shaped payloads at the edge before they reach the Lambda. Numeric args (`back`, `dist`, `maxResults`) are clamped into valid ranges, and the **effective** values are echoed in the response's `Query:` line so callers always see what actually ran.
 - **Response-size controls.** `maxResults` caps at 1,000 per call (eBird itself accepts 10,000, but that renders to 3+ MB of text no client can use). Result sets above 20 records switch from the readable per-record block format to a compact pipe-delimited table, and a 200 KB body ceiling truncates at a record boundary with an explicit `RESPONSE SIZE CEILING` notice.
 - **Bundled taxonomy.** The deploy script bakes the full eBird taxonomy into the Lambda package; `get_taxonomy` calls with `locale=en` are served from the bundle instead of the live API. This is the single biggest saver against the 1000-calls/day eBird quota. Non-English locales fall through to the live API.
@@ -304,18 +304,18 @@ logging:
 
 ## Cost
 
-At AWS pricing as of mid-2026, with the default `prod.tfvars` settings (`api_quota_limit = 50000`, `lambda_reserved_concurrency = 50`):
+At AWS pricing as of mid-2026, with the default `prod.tfvars` settings (`api_rate_limit = 20`, `lambda_reserved_concurrency = 50`):
 
 | Traffic | Approx. monthly cost |
 |---|---|
 | Quiet (~100 req/day) | ~$6 (mostly the $5 WAF ACL) |
 | Typical use (~1k req/day) | ~$8 |
 | Trending (~10k req/day) | ~$12 |
-| Cap hit every day (50k/day) | ~$25 worst case |
+| Heavy (~50k req/day) | ~$25 |
 
-The daily quota acts as a hard cost ceiling — a denial-of-wallet attack or a runaway viral spike can't push the bill past ~$25 because excess requests get 429d at the API Gateway. Lambda is essentially free at conversational traffic levels (the AWS perpetual free tier covers 1M requests + 400k GB-seconds/month).
+**There is no enforced daily cap.** `api_quota_limit` sets a usage-plan quota, but API Gateway applies usage plans only to requests that carry an API key, and this endpoint is keyless — so that number limits nothing. What bounds the bill is the stage throttle: `api_rate_limit` requests per second across all callers, with the WAF limiting each single IP well below that. At the default 20 rps the theoretical worst case is about 1.7 million requests a day, on the order of $200/month in API Gateway and WAF request charges plus Lambda compute, and it takes many source IPs to reach. To lower that ceiling, lower `api_rate_limit` and `lambda_reserved_concurrency`: 3 rps is still far above conversational traffic. Lambda is essentially free at conversational traffic levels (the AWS perpetual free tier covers 1M requests + 400k GB-seconds/month).
 
-If you expect more than 50k req/day of real traffic, raise `api_quota_limit` deliberately in `prod.tfvars` — and consider asking eBird about acceptable use before publicizing the connector.
+The eBird key is protected separately, by the WAF per-IP limit and the plugin's own soft gate (900 upstream calls a day per warm Lambda container, so the aggregate allowance grows with concurrency). If you expect heavy real traffic, consider asking eBird about acceptable use before publicizing the connector.
 
 ## Adding more tools / plugins
 

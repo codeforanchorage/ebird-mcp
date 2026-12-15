@@ -54,7 +54,7 @@ Request flow:
 
 ```
 Client -> POST /mcp (JSON-RPC 2.0)
-  -> [AWS only] WAFv2 + API Gateway REST + usage plan
+  -> [AWS only] WAFv2 + API Gateway REST (stage throttle)
   -> server.adapters.aws_lambda.lambda_handler           (Lambda)
      or scripts/local_server.py aiohttp app               (local HTTP)
      or scripts/stdio_server.py, one stdin line per POST  (local stdio)
@@ -120,7 +120,7 @@ Key design points future Claude should know before editing:
 - `scripts/refresh_taxonomy.py` — fetches the full eBird taxonomy and writes the bundle. Run automatically by `scripts/deploy.sh` (Step 1.5). Can also be run manually for local dev: `python scripts/refresh_taxonomy.py`.
 - `terraform/aws/main.tf` — Lambda + IAM; reads `config.yaml` at plan time.
 - `terraform/aws/{api_gateway,waf,cloudwatch_alarms,access_logs}.tf` — the rest of the stack.
-- `terraform/aws/{staging,prod}.tfvars` — per-env quota, rate limits, concurrency.
+- `terraform/aws/{staging,prod}.tfvars` — per-env rate limits and concurrency. `api_quota_limit` is NOT enforced: a usage plan applies only to requests with an API key and the endpoint is keyless, so the stage throttle (`api_rate_limit`), the WAF per-IP rule and reserved concurrency are the real limits.
 - `scripts/local_server.py` — thin aiohttp adapter onto `UniversalHTTPHandler`, the mirror of `server/adapters/aws_lambda.py`. Local dev therefore exercises the same Origin allowlist, `MCP-Protocol-Version` check, path/method validation and CORS that prod runs. Port via `--port` / `EBIRD_MCP_PORT` (default 8000). Config: `OPENCONTEXT_CONFIG` if set (JSON or a YAML path, as in prod), else `EBIRD_MCP_CONFIG_FILE`, else the repo-root `config.yaml` — the script hands its choice to the handler through `OPENCONTEXT_CONFIG` and `chdir`s to the repo root (plugin discovery is CWD-relative), so it runs from any directory; `tests/test_local_server_config.py` pins that the override reaches the request handler, not just the log level.
 - `scripts/stdio_server.py` — the server over stdio, for clients that launch it as a subprocess. The third thin adapter onto `UniversalHTTPHandler` (each stdin line is the body of a POST to the MCP route; the response body is one stdout line), so nothing protocol-level lives in it. `sys.stdout` is pointed at stderr for the life of the process — stdout is protocol only — and a notification is never answered. `tests/test_stdio_server.py` drives it as a real subprocess. It replaced `stdio_bridge.py` (a stdin-to-HTTP forwarder).
 - `scripts/_local_config.py` — the one config-precedence rule both local entry points use.

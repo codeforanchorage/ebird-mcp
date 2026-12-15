@@ -11,22 +11,24 @@ lambda_memory = 512
 # timeout so the Lambda self-terminates before the gateway gives up.
 lambda_timeout = 28
 
-# Viral-ready capacity, with a hard cost ceiling.
+# Viral-ready capacity, bounded by the stage throttle.
 #
 # Concurrent Lambdas. 50 × ~1.5s avg = ~30 rps theoretical sustained, which
 # matches the API Gateway rate cap below. Default account limit is 1000
 # unreserved concurrent executions, so this leaves plenty for other workloads.
 lambda_reserved_concurrency = 50
 
-# API Gateway throttling and daily quota.
+# API Gateway throttling.
 #
-# 50,000 req/day caps the worst-case AWS bill at ~$25/month even if pegged
-# every day. Genuine viral traffic past that gets 429s — preferable to a
-# surprise invoice. If the cap is hit consistently by real users, raise it
-# deliberately and watch the CloudWatch dashboard.
+# api_rate_limit / api_burst_limit are the stage-wide throttle and ARE
+# enforced, across all callers: 20 rps sustained / 40 burst is enough for
+# typical "trending" load. They are the real ceiling on request volume
+# (20 rps is ~1.7M requests/day), so lower them to lower the worst-case
+# bill.
 #
-# 20 rps sustained / 40 burst is enough for typical "trending" load without
-# letting a single attacker burn through the daily quota in minutes.
+# api_quota_limit is NOT enforced. It sets a usage-plan quota, and API
+# Gateway applies usage plans only to requests carrying an API key; this
+# endpoint is keyless. See the usage plan in api_gateway.tf.
 api_quota_limit = 50000
 api_rate_limit  = 20
 api_burst_limit = 40

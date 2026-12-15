@@ -275,7 +275,7 @@ You'll need:
 - An AWS account with the [AWS CLI](https://aws.amazon.com/cli/) configured (`aws configure`).
 - [Terraform](https://www.terraform.io/downloads) >= 1.0 and Python 3.11+ installed locally.
 
-**Cost:** roughly **$6–8/month** at typical use (mostly the $5 WAF ACL), with a hard ceiling around **$25/month** — the default 50,000 requests/day API Gateway quota caps worst-case spend even under a viral spike or denial-of-wallet attack. Lambda itself stays inside the AWS perpetual free tier at conversational traffic. Full cost table in the [repo README](https://github.com/codeforanchorage/ebird-mcp#cost).
+**Cost:** roughly **$6–8/month** at typical use (mostly the $5 WAF ACL), and about **$25/month** at 50,000 requests a day. There is no enforced daily cap: the API Gateway throttle (20 requests/second by default) and the per-IP WAF limit bound how fast requests can arrive, so lower `api_rate_limit` if you want a tighter worst case. Lambda itself stays inside the AWS perpetual free tier at conversational traffic. Full cost table in the [repo README](https://github.com/codeforanchorage/ebird-mcp#cost).
 
 The deploy script handles everything else: it validates your config, bundles the full eBird taxonomy into the package (so common taxonomy lookups never touch your eBird quota), builds the Lambda zip, and runs `terraform apply`. Full architecture and operational notes are in the [repo README](https://github.com/codeforanchorage/ebird-mcp) and `CLAUDE.md`.
 

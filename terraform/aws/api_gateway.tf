@@ -200,6 +200,13 @@ resource "aws_api_gateway_method_settings" "mcp_post" {
   }
 }
 
+# NOT ENFORCED. API Gateway applies a usage plan (its quota AND its throttle)
+# only to requests that carry an API key associated with the plan. Every
+# method here has api_key_required = false and the plan has no keys, so no
+# request is ever matched to it: api_quota_limit limits nothing. The limits
+# that do apply are the stage-wide method settings above, the WAF per-IP
+# rule, and Lambda reserved concurrency. Kept so that attaching keys later
+# is a small change, not a new resource.
 resource "aws_api_gateway_usage_plan" "mcp_usage_plan" {
   name = "${local.lambda_name}-usage-plan"
 
