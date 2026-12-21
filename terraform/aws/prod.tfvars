@@ -58,13 +58,11 @@ waf_rate_limit_per_5min = 50
 # Final URL will be: https://ebird.codeforanchorage.org/mcp
 custom_domain = "ebird.codeforanchorage.org"
 
-# Optional: route CloudWatch alarms to an SNS topic so on-call gets paged.
-# Create the topic once with:
-#   aws sns create-topic --name ebird-mcp-alarms --region us-west-2
-#   aws sns subscribe --topic-arn <arn> --protocol email \
-#       --notification-endpoint you@example.com
-# Then uncomment and set:
-# alarm_sns_topic_arn = "arn:aws:sns:us-west-2:<ACCOUNT_ID>:ebird-mcp-alarms"
+# Route CloudWatch alarms to an SNS topic. Without this the Lambda and API
+# alarms in cloudwatch_alarms.tf are not created at all. This is the topic
+# the rest of the MCP fleet shares (it has a confirmed email subscription,
+# and this server's mcp-post-4xx alarm already notifies it).
+alarm_sns_topic_arn = "arn:aws:sns:us-west-2:420839047325:anchorage-gis-mcp-prod-alarms"
 
 # Use the fleet-wide WAF instead of a dedicated ACL for this MCP. A dedicated
 # ACL costs ~$8/mo in fixed AWS charges regardless of traffic; the shared ACL
