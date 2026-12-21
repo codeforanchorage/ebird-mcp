@@ -68,9 +68,17 @@ def normalize(text: Any) -> str:
     "Côte d'Ivoire" and 'yukon koyukuk' finds 'Yukon-Koyukuk'."""
     if not isinstance(text, str):
         return ""
-    decomposed = unicodedata.normalize("NFKD", text)
-    stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
-    stripped = stripped.replace("'", "").replace("’", "")
+    if text.isascii():
+        # Nothing to decompose and no accents to strip. Most region names
+        # are ASCII, and the per-character pass below was most of the
+        # index build.
+        stripped = text.replace("'", "")
+    else:
+        decomposed = unicodedata.normalize("NFKD", text)
+        stripped = "".join(
+            c for c in decomposed if not unicodedata.combining(c)
+        )
+        stripped = stripped.replace("'", "").replace("’", "")
     return " ".join(_NON_WORD_RE.sub(" ", stripped.casefold()).split())
 
 
@@ -84,6 +92,17 @@ def build_index(pairs: List[Any]) -> RegionIndex:
         and isinstance(p[0], str)
         and isinstance(p[1], str)
     }
+    # Each name is normalized once, however many regions sit under it
+    # (a country's name is an ancestor of every county in it).
+    norm_names: Dict[str, str] = {}
+    norm_words: Dict[str, List[str]] = {}
+
+    def norm(code: str) -> str:
+        if code not in norm_names:
+            norm_names[code] = normalize(names[code])
+            norm_words[code] = norm_names[code].split()
+        return norm_names[code]
+
     regions: List[Region] = []
     for code in sorted(names):
         parts = code.split("-")
@@ -92,14 +111,16 @@ def build_index(pairs: List[Any]) -> RegionIndex:
         ancestors = [
             "-".join(parts[:n]) for n in range(len(parts) - 1, 0, -1)
         ]
-        ancestor_names = [names[a] for a in ancestors if a in names]
+        ancestors = [a for a in ancestors if a in names]
+        ancestor_names = [names[a] for a in ancestors]
         context = set()
-        for ancestor_name in ancestor_names:
-            context.update(normalize(ancestor_name).split())
+        for ancestor in ancestors:
+            norm(ancestor)
+            context.update(norm_words[ancestor])
         # 'springfield il' and 'anchorage ak': the code's own parts are
         # how people abbreviate the containing state or country.
         context.update(part.casefold() for part in parts[:-1])
-        norm_name = normalize(names[code])
+        norm_name = norm(code)
         regions.append(
             Region(
                 code=code,
@@ -108,7 +129,7 @@ def build_index(pairs: List[Any]) -> RegionIndex:
                 parent=parent,
                 full_name=", ".join([names[code], *ancestor_names]),
                 norm_name=norm_name,
-                name_words=tuple(norm_name.split()),
+                name_words=tuple(norm_words[code]),
                 context_words=frozenset(context),
             )
         )
@@ -121,9 +142,12 @@ def build_index(pairs: List[Any]) -> RegionIndex:
 
 
 def load_index() -> Optional[RegionIndex]:
-    """Module-level lazy load (~21,000 regions, well under 100 ms), kept
-    for the life of a warm container. None if the file is missing or
-    unreadable; the tool then says so instead of answering 'no match'."""
+    """Module-level lazy load (~21,000 regions), kept for the life of a
+    warm container, so the first ``find_region`` in a container pays for
+    the build: about 70 ms on a desktop, but the 512 MB Lambda is roughly
+    ten times slower at it (1.3 s was logged in prod before the build
+    was trimmed by a third). None if the file is missing or unreadable;
+    the tool then says so instead of answering 'no match'."""
     global _index, _load_attempted
     if _index is not None:
         return _index
